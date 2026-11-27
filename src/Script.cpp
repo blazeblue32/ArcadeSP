@@ -311,6 +311,29 @@ void UpdatePlayerVisibility()
     ENTITY::SET_ENTITY_VISIBLE(PLAYER::PLAYER_PED_ID(), visible, FALSE);
 }
 
+// While Madam Nazar talks, her script layers a mouth animation (prop_mouth_loop) over her body
+// animation, which wrecks her arms and mouth in single player. Play the body animation on its own
+// instead; her mouth stays still. The script's outro then takes over as usual.
+void FixNazarTalking()
+{
+    const auto coords = ENTITY::GET_ENTITY_COORDS(PLAYER::PLAYER_PED_ID(), TRUE);
+    const Object nazar = OBJECT::GET_CLOSEST_OBJECT_OF_TYPE(coords.x, coords.y, coords.z, 100.0f, "ch_prop_arcade_fortune_01a"_J, FALSE, FALSE, FALSE);
+    if (!ENTITY::DOES_ENTITY_EXIST(nazar))
+        return;
+
+    for (auto dict : {"ANIM_HEIST@ARCADE@FORTUNE@MALE@", "ANIM_HEIST@ARCADE@FORTUNE@FEMALE@"})
+    {
+        if (!ENTITY::IS_ENTITY_PLAYING_ANIM(nazar, dict, "prop_mouth_loop", 3))
+            continue;
+
+        TASK::STOP_ANIM_PLAYBACK(nazar, 1, TRUE);
+        TASK::STOP_ANIM_PLAYBACK(nazar, 0, TRUE);
+        ENTITY::STOP_ENTITY_ANIM(nazar, "prop_body_loop", dict, -8.0f);
+        ENTITY::PLAY_ENTITY_ANIM(nazar, "prop_body_loop", dict, 8.0f, TRUE, FALSE, FALSE, 0.0f, 0);
+        return;
+    }
+}
+
 void UpdateExit()
 {
     if (g_Arcade.State != Arcade::eState::READY)
@@ -413,6 +436,7 @@ void Run()
         break;
     case Arcade::eState::READY:
         UpdateArcade();
+        FixNazarTalking();
         UpdatePlayerVisibility();
         UpdateExit();
         UpdateBoundsCheck();
