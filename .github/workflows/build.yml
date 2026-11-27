@@ -21,6 +21,21 @@ jobs:
         shell: cmd
         run: lib /nologo /def:lib\ScriptHookV.def /machine:x64 /out:lib\ScriptHookV.lib
 
+      # Link the C++ runtime statically (/MT). The runner has the newest MSVC, and a DLL built
+      # with it can crash on an older msvcp140.dll (e.g. 14.44 in a Proton prefix).
+      - name: Use static C++ runtime
+        shell: pwsh
+        run: |
+          @'
+          <Project>
+            <ItemDefinitionGroup>
+              <ClCompile>
+                <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+              </ClCompile>
+            </ItemDefinitionGroup>
+          </Project>
+          '@ | Set-Content Directory.Build.targets
+
       - uses: microsoft/setup-msbuild@v2
 
       - name: Build
@@ -31,3 +46,10 @@ jobs:
           name: ArcadeSP
           path: bin/Release/ArcadeSP.asi
           if-no-files-found: error
+
+      - name: Check the .asi has no C++ runtime DLL imports
+        shell: pwsh
+        run: |
+          $deps = dumpbin /dependents bin\Release\ArcadeSP.asi
+          $deps
+          if ($deps -match 'MSVCP140|VCRUNTIME140') { throw 'C++ runtime is still linked dynamically' }
