@@ -440,19 +440,28 @@ std::string NazarClips(Object object, std::string* positions = nullptr)
     return playing;
 }
 
-// Test for Madam Nazar's talking animation: F9 cycles through ways of playing it, to find what
-// breaks her. Test 1 leaves the game alone.
-constexpr const char* NAZAR_TESTS[] = {
-    "Nazar test 1: the game's own animation",
-    "Nazar test 2: same animation, restarted by the mod",
-    "Nazar test 3: body only, no mouth",
-    "Nazar test 4: body and mouth, mouth not additive",
-    "Nazar test 5: body only, played like her intro",
+// Diagnostic for Madam Nazar's mouth animation: F9 holds a few frozen poses in turn and logs her
+// skeleton in each, to show which bones the mouth moves, with and without her body under it.
+struct NazarPose
+{
+    const char* Name;
+    const char* LowClip; // low priority layer, or null
+    float LowPhase;
+    const char* MidClip; // middle layer, or null
+    float MidPhase;
 };
 
-// One layer of TASK::PLAY_ENTITY_SCRIPTED_ANIM, with the defaults her script uses. A null clip
-// leaves the layer empty.
-std::array<rage::scrValue, 22> MakeScriptedAnim(const char* dict, const char* clip, int flags)
+constexpr NazarPose NAZAR_POSES[] = {
+    {"nothing playing", nullptr, 0.0f, nullptr, 0.0f},
+    {"body only", "prop_body_loop", 0.25f, nullptr, 0.0f},
+    {"body and mouth, as the game does it", "prop_body_loop", 0.25f, "prop_mouth_loop", 0.5f},
+    {"mouth only, replacing", "prop_mouth_loop", 0.5f, nullptr, 0.0f},
+    {"mouth only, added on top", nullptr, 0.0f, "prop_mouth_loop", 0.5f},
+};
+
+// One layer of TASK::PLAY_ENTITY_SCRIPTED_ANIM, held still at the given phase. A null clip leaves
+// the layer empty.
+std::array<rage::scrValue, 22> MakeScriptedAnim(const char* dict, const char* clip, int flags, float phase)
 {
     std::array<rage::scrValue, 22> data;
     for (auto& field : data)
@@ -469,30 +478,51 @@ std::array<rage::scrValue, 22> MakeScriptedAnim(const char* dict, const char* cl
         data[0].Int = 1;
         data[1].String = dict;
         data[2].String = clip;
+        data[3].Float = phase;
+        data[4].Float = 0.0f; // rate 0 holds the pose
         data[20].Int = flags;
     }
 
     return data;
 }
 
-void PlayNazarTest(Object object, const char* dict, int test)
+void StopNazarAnims(Object nazar, const char* dict)
 {
-    // Clear what is playing, as her script does before the outro.
-    TASK::STOP_ANIM_PLAYBACK(object, 1, TRUE);
-    TASK::STOP_ANIM_PLAYBACK(object, 0, TRUE);
-    ENTITY::STOP_ENTITY_ANIM(object, "prop_body_loop", dict, -8.0f);
+    TASK::STOP_ANIM_PLAYBACK(nazar, 1, TRUE);
+    TASK::STOP_ANIM_PLAYBACK(nazar, 0, TRUE);
+    ENTITY::STOP_ENTITY_ANIM(nazar, "prop_body_loop", dict, -8.0f);
+    ENTITY::STOP_ENTITY_ANIM(nazar, "prop_mouth_loop", dict, -8.0f);
+}
 
-    if (test == 4)
-    {
-        ENTITY::PLAY_ENTITY_ANIM(object, "prop_body_loop", dict, 8.0f, TRUE, FALSE, FALSE, 0.0f, 0);
+void ApplyNazarPose(Object nazar, const char* dict, const NazarPose& pose)
+{
+    StopNazarAnims(nazar, dict);
+    if (!pose.LowClip && !pose.MidClip)
         return;
-    }
 
-    // Her script uses flags 1 (looped) for the body and 289 (looped, secondary, additive) for the mouth.
-    auto body = MakeScriptedAnim(dict, "prop_body_loop", 1);
-    auto mouth = MakeScriptedAnim(dict, test == 2 ? nullptr : "prop_mouth_loop", test == 3 ? 33 : 289);
-    auto high = MakeScriptedAnim(nullptr, nullptr, 0);
-    TASK::PLAY_ENTITY_SCRIPTED_ANIM(object, reinterpret_cast<int*>(body.data()), reinterpret_cast<int*>(mouth.data()), reinterpret_cast<int*>(high.data()), 0.125f, 0.125f);
+    // The flags her script uses: 1 (looped) for the low layer, 289 (looped, secondary, additive) above it.
+    auto low = MakeScriptedAnim(dict, pose.LowClip, 1, pose.LowPhase);
+    auto mid = MakeScriptedAnim(dict, pose.MidClip, 289, pose.MidPhase);
+    auto high = MakeScriptedAnim(dict, nullptr, 0, 0.0f);
+    TASK::PLAY_ENTITY_SCRIPTED_ANIM(nazar, reinterpret_cast<int*>(low.data()), reinterpret_cast<int*>(mid.data()), reinterpret_cast<int*>(high.data()), 0.125f, 0.125f);
+}
+
+// One line per bone: pose, bone, object position, object rotation, world position.
+void LogNazarSkeleton(Object nazar, int pose)
+{
+    std::string positions;
+    NazarClips(nazar, &positions);
+
+    const int bones = ENTITY::GET_ENTITY_BONE_COUNT(nazar);
+    LOGF("Pose %d (%s): %d bones, playing: %s", pose + 1, NAZAR_POSES[pose].Name, bones, positions.empty() ? "none of her clips" : positions.c_str());
+
+    for (int i = 0; i < bones && i < 256; i++)
+    {
+        const auto position = ENTITY::GET_ENTITY_BONE_OBJECT_POSTION(nazar, i);
+        const auto rotation = ENTITY::GET_ENTITY_BONE_OBJECT_ROTATION(nazar, i);
+        const auto world = ENTITY::GET_ENTITY_BONE_POSTION(nazar, i);
+        LOGF("BONE,%d,%d,%.5f,%.5f,%.5f,%.3f,%.3f,%.3f,%.4f,%.4f,%.4f", pose + 1, i, position.x, position.y, position.z, rotation.x, rotation.y, rotation.z, world.x, world.y, world.z);
+    }
 }
 
 void ShowNotification(const char* text)
@@ -502,87 +532,88 @@ void ShowNotification(const char* text)
     HUD::END_TEXT_COMMAND_THEFEED_POST_TICKER(FALSE, FALSE);
 }
 
-// Runs the test above, and logs which of her clips are playing: changes, plus clip positions twice
-// a second while she animates.
-void UpdateNazarTest()
+void UpdateNazarPoses()
 {
-    static std::map<Object, std::string> objects; // handle, clips playing last time
-    static uint64_t lastScan = 0;
-    static uint64_t lastPositions = 0;
-    static uint64_t lastTalking = 0;
-    static int test = 0;
+    constexpr uint64_t LOG_AFTER_MS = 2500;
+    constexpr uint64_t POSE_MS = 5000;
+    constexpr uint64_t LOAD_TIMEOUT_MS = 5000;
 
+    static const char* dict = nullptr; // set while the diagnostic is loading or running
+    static Object nazar = 0;
+    static int pose = -1;
+    static uint64_t startTime = 0;
+    static bool logged = false;
+
+    const bool pressed = IsKeyJustUp(VK_F9);
     const auto now = GetTickCount64();
 
-    const bool changed = IsKeyJustUp(VK_F9);
-    if (changed)
+    auto finish = [](const char* message) {
+        ShowNotification(message);
+        LOGF("%s", message);
+        if (ENTITY::DOES_ENTITY_EXIST(nazar))
+            StopNazarAnims(nazar, dict);
+        STREAMING::REMOVE_ANIM_DICT(dict);
+        dict = nullptr;
+        pose = -1;
+    };
+
+    auto start = [](int next) {
+        pose = next;
+        startTime = GetTickCount64();
+        logged = false;
+
+        char message[96];
+        snprintf(message, sizeof(message), "Nazar pose %d of %d: %s", next + 1, static_cast<int>(std::size(NAZAR_POSES)), NAZAR_POSES[next].Name);
+        ShowNotification(message);
+        ApplyNazarPose(nazar, dict, NAZAR_POSES[next]);
+    };
+
+    if (!dict)
     {
-        test = (test + 1) % static_cast<int>(std::size(NAZAR_TESTS));
-        ShowNotification(NAZAR_TESTS[test]);
-        LOGF("F9 pressed. %s.", NAZAR_TESTS[test]);
+        if (!pressed)
+            return;
+
+        const auto coords = ENTITY::GET_ENTITY_COORDS(PLAYER::PLAYER_PED_ID(), TRUE);
+        nazar = OBJECT::GET_CLOSEST_OBJECT_OF_TYPE(coords.x, coords.y, coords.z, 100.0f, "ch_prop_arcade_fortune_01a"_J, FALSE, FALSE, FALSE);
+        if (!ENTITY::DOES_ENTITY_EXIST(nazar) || !NazarClips(nazar).empty())
+        {
+            ShowNotification("Nazar is not found or busy. Try when she has finished.");
+            LOG("F9 pressed, but Nazar is not found or busy.");
+            return;
+        }
+
+        // The same choice of animations her script makes.
+        dict = ENTITY::GET_ENTITY_MODEL(PLAYER::PLAYER_PED_ID()) == "MP_F_Freemode_01"_J ? "ANIM_HEIST@ARCADE@FORTUNE@FEMALE@" : "ANIM_HEIST@ARCADE@FORTUNE@MALE@";
+        LOGF("F9 pressed, logging Nazar's poses with %s.", dict);
+        startTime = now;
+        STREAMING::REQUEST_ANIM_DICT(dict);
+        return;
     }
 
-    // Find her by the cabinet's model.
-    if (now - lastScan >= 500)
+    if (!ENTITY::DOES_ENTITY_EXIST(nazar))
     {
-        lastScan = now;
-
-        int all[1024];
-        const int count = worldGetAllObjects(all, 1024);
-        for (int i = 0; i < count; i++)
-        {
-            if (!objects.contains(all[i]) && ENTITY::GET_ENTITY_MODEL(all[i]) == "ch_prop_arcade_fortune_01a"_J)
-            {
-                LOGF("Found cabinet object %d.", all[i]);
-                objects[all[i]] = "";
-            }
-        }
+        finish("Nazar poses stopped: she is gone.");
     }
-
-    const bool logPositions = now - lastPositions >= 500;
-    if (logPositions)
-        lastPositions = now;
-
-    for (auto it = objects.begin(); it != objects.end();)
+    else if (pose < 0)
     {
-        auto& [object, lastPlaying] = *it;
-        if (!ENTITY::DOES_ENTITY_EXIST(object))
-        {
-            LOGF("Object %d is gone.", object);
-            it = objects.erase(it);
-            continue;
-        }
-
-        std::string positions;
-        const auto playing = NazarClips(object, &positions);
-        if (playing != lastPlaying || (logPositions && !playing.empty()))
-        {
-            LOGF("Object %d %s: %s", object, playing != lastPlaying ? "now playing" : "position", playing.empty() ? "none of her clips" : positions.c_str());
-            lastPlaying = playing;
-        }
-
-        // She is talking while the body loop plays.
-        const char* dict = nullptr;
-        for (auto candidate : {"ANIM_HEIST@ARCADE@FORTUNE@MALE@", "ANIM_HEIST@ARCADE@FORTUNE@FEMALE@"})
-        {
-            if (ENTITY::IS_ENTITY_PLAYING_ANIM(object, candidate, "prop_body_loop", 3))
-                dict = candidate;
-        }
-
-        if (dict)
-        {
-            const bool started = now - lastTalking > 2000;
-            lastTalking = now;
-
-            // Apply when she starts talking, or straight away if the test is changed meanwhile.
-            if (test != 0 && (started || changed))
-            {
-                PlayNazarTest(object, dict, test);
-                LOGF("Applied to object %d. %s.", object, NAZAR_TESTS[test]);
-            }
-        }
-
-        ++it;
+        if (STREAMING::HAS_ANIM_DICT_LOADED(dict))
+            start(0);
+        else if (now - startTime >= LOAD_TIMEOUT_MS)
+            finish("Nazar poses stopped: her animations did not load.");
+        else
+            STREAMING::REQUEST_ANIM_DICT(dict);
+    }
+    else if (!logged && now - startTime >= LOG_AFTER_MS)
+    {
+        LogNazarSkeleton(nazar, pose);
+        logged = true;
+    }
+    else if (now - startTime >= POSE_MS)
+    {
+        if (pose + 1 < static_cast<int>(std::size(NAZAR_POSES)))
+            start(pose + 1);
+        else
+            finish("Nazar poses finished.");
     }
 }
 
@@ -733,7 +764,7 @@ void Run()
             break;
         }
         LogArcadeStatus();
-        UpdateNazarTest();
+        UpdateNazarPoses();
         UpdateArcade();
         UpdatePlayerVisibility();
         UpdateExit();
@@ -859,7 +890,7 @@ void ScriptMain()
 
     LOGF("Game type is %s. Game version is %d.", g_IsEnhanced ? "Enhanced" : "Legacy", static_cast<int>(g_GameVersion));
 
-    LOG("Debug build: exit hang fix, Madam Nazar tests (F9).");
+    LOG("Debug build: exit hang fix, Madam Nazar pose logging (F9).");
 
     if (!Init())
         return;
