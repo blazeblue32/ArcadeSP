@@ -18,7 +18,7 @@ There is no `Cleaned up script.` after pressing E.
 - Time out the fade-out waits (5 s) instead of waiting forever.
 - Null checks after `START_NEW_SCRIPT_WITH_NAME_HASH_AND_ARGS` (the thread can be null when no free script stack of that size is left), and force cleanup if am_mp_arcade dies while in the READY state.
 
-The timeout stops the hang but doesn't explain what the cleanup is waiting for; that may need a proper fix on your side.
+Update: I tested a build with that change and it still hangs. No cleanup log line appears at all, so the mod never reaches `Cleanup()`. The hang seems to be earlier: either one of the per-frame `Maintain*` calls into am_mp_arcade stops returning when the player uses the door, or am_mp_arcade starts its own exit transition. I'm adding logging around those calls to narrow it down.
 
 **Setup**
 GTA V Legacy 1.0.3889.0, Script Hook V 3889.0.1158.13, ArcadeSP 1.4. Also running LSPDFR 0.4.9 (RAGE Plugin Hook) and other mods, so this isn't a clean install; I can retest on a clean install if that helps.

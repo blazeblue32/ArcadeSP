@@ -19,7 +19,20 @@ ArcadeSP is a Script Hook V `.asi` that ports GTA Online's arcade into story mod
    - Symptom: pressing E at the exit fades to black forever; the log stops at `FadeIn: Faded in, arcade is ready.`
    - Cause: `Cleanup(false)` calls `am_mp_arcade`'s own cleanup function (new in 1.4), and `ScriptFunction::CallImpl` loops while that function yields, which in SP never ends.
    - Fix: `ScriptFunction::CallWithTimeout`; the cleanup gets 10 s, then the thread is killed and the exit carries on. Fade-out waits also time out (5 s), launch waits time out (15 s), and null checks were added after `START_NEW_SCRIPT…`. In `READY`, if `am_mp_arcade` has died, the mod forces cleanup. Also fixed include case `scrNativeCalLContext.hpp`.
-   - **Not yet confirmed in-game.** The first test build crashed for an unrelated reason (below). Confirm the exit fades back in and the log shows `Cleaned up script.`, and check whether `am_mp_arcade cleanup timed out` appears.
+   - **Tested in-game: it does NOT fix the hang.** Log from that test (`ReadScript` lines removed):
+     ```
+     [05:32:30] UpdateEntry: Player is in angled area, fading out.
+     [05:32:31] FadeOut: Faded out, launching script.
+     [05:32:31] LaunchScript: Script launched, fading in.
+     [05:32:33] FadeIn: Faded in, arcade is ready.
+     (user pressed E at the exit, stuck loading; game closed 05:34:04)
+     ```
+     No line from `Cleanup()` was logged: not `Fade out timed out`, not `am_mp_arcade cleanup timed out`, not `Cleaned up script.` With the new timeouts, `Cleanup(false)` would have logged within 5–10 s, so **the mod never reached `Cleanup()`**. The cleanup timeouts are still worth keeping, but the real hang is elsewhere.
+   - Hypotheses to test, in order:
+     1. **A per-frame `ScriptFunction::Call` into `am_mp_arcade` never returns.** `UpdateArcade()` calls ~13 `Maintain*` functions every frame through `CallImpl`, which loops while the called function yields. If one of them starts GTA Online's own exit or transition when the player uses the door (for example `MaintainControls` or `MaintainScriptEvents`), and it waits for something that never happens in SP, the whole mod is stuck in that call. `UpdateExit()` then never runs, and the game script shows its loading spinner.
+     2. **`am_mp_arcade` handles the exit itself**, so the screen goes black from the game script, not from ArcadeSP, before `UpdateExit()` sees the E press.
+   - **Next step:** add a `LOGF` before and after every `ScriptFunction::Call` in `UpdateArcade()` and `UpdateExit()` (only when a call takes longer than a frame, or behind a debug flag, so the log doesn't flood). Also log when `UpdateExit()` sees the control press. One reproduction then shows which call doesn't return. A general safety net: give each per-frame `Maintain*` call a timeout via `CallWithTimeout` and force cleanup if one times out.
+   - Comparing with 1.3.1 (commit `a2a9d1f`), where a user reports no exit hang, may show what 1.4 added that triggers it, for example the newly maintained laptop, chairs, bar or high-score functions.
 2. **GitHub Actions build** (`.github/workflows/build.yml`)
    - `ScriptHookV.lib` isn't in the repo, so the workflow generates it from `lib/ScriptHookV.def`. That file lists all 24 exports of the user's `ScriptHookV.dll`; the 21 names the mod imports were checked against the DLL.
 3. **Static C++ runtime in CI** (commit "Build: link the C++ runtime statically")
