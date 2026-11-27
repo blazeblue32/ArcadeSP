@@ -1,11 +1,74 @@
 #include "ScriptFunction.hpp"
 #include "Memory.hpp"
+#include "ScriptData.hpp"
 #include "rage/scrProgram.hpp"
 #include "rage/scrThread.hpp"
 #include "rage/scrValue.hpp"
 
 rage::scrThreadState (*g_RunScriptThread)(rage::scrValue* stack, rage::scrValue** globals, rage::scrProgram* program, rage::scrThreadContext* context) = nullptr;
 rage::scrValue** g_ScriptGlobals = nullptr;
+
+// Debug logging for the exit hang. ArcadeSP calls into am_mp_arcade many times per frame, so only
+// the first call of each function per visit and anything unusual is logged.
+constexpr uint64_t SLOW_CALL_MS = 100;
+constexpr uint64_t YIELD_LOG_INTERVAL_MS = 2000;
+constexpr int MAX_LOGS_PER_FUNCTION = 5;
+
+struct CallTrace
+{
+    bool Called = false;
+    int YieldingCalls = 0;
+    int StateChanges = 0;
+};
+
+std::map<uint32_t, CallTrace> g_CallTraces;
+
+static const char* FunctionName(uint32_t pc)
+{
+    const auto& func = g_ScriptData.Func.AmMpArcade;
+    const std::pair<int, const char*> names[] = {
+        {func.Init, "Init"},
+        {func.Cleanup, "Cleanup"},
+        {func.LaunchACM, "LaunchACM"},
+        {func.MaintainControls, "MaintainControls"},
+        {func.MaintainAudio, "MaintainAudio"},
+        {func.MaintainTimecycle, "MaintainTimecycle"},
+        {func.MaintainPeds, "MaintainPeds"},
+        {func.MaintainJukebox, "MaintainJukebox"},
+        {func.MaintainSeating, "MaintainSeating"},
+        {func.MaintainFortuneTellerCreation, "MaintainFortuneTellerCreation"},
+        {func.MaintainLaptops, "MaintainLaptops"},
+        {func.MaintainChairs, "MaintainChairs"},
+        {func.MaintainTrophies, "MaintainTrophies"},
+        {func.MaintainScriptEvents, "MaintainScriptEvents"},
+        {func.MaintainHighScoreScreens, "MaintainHighScoreScreens"},
+        {func.MaintainBar, "MaintainBar"},
+        {func.MaintainBartender, "MaintainBartender"},
+    };
+
+    for (const auto& [address, name] : names)
+    {
+        if (static_cast<uint32_t>(address) == pc)
+            return name;
+    }
+
+    return "unknown";
+}
+
+void ScriptFunction::ResetTrace()
+{
+    g_CallTraces.clear();
+}
+
+std::string ScriptFunction::DescribeThread(rage::scrThread* thread)
+{
+    if (!thread)
+        return "none";
+
+    char buffer[128];
+    snprintf(buffer, sizeof(buffer), "%.63s (id %u, state %u)", thread->ScriptName(), *thread->Context()->Id(), static_cast<uint32_t>(*thread->Context()->State()));
+    return buffer;
+}
 
 bool ScriptFunction::CallImpl(rage::scrThread* thread, rage::scrProgram* program, uint32_t pc, const std::vector<uint64_t>& args, void* returnValue, uint32_t returnSize, uint32_t timeoutMs)
 {
@@ -40,6 +103,18 @@ bool ScriptFunction::CallImpl(rage::scrThread* thread, rage::scrProgram* program
     auto ogThread = curThread;
     auto ogState = *thread->Context()->State();
 
+    // ogThread is the thread this mod itself runs on (created by Script Hook V).
+    const uint32_t hostId = ogThread ? *ogThread->Context()->Id() : 0;
+    const auto hostState = ogThread ? *ogThread->Context()->State() : rage::scrThreadState::KILLED;
+
+    const char* name = FunctionName(pc);
+    auto& trace = g_CallTraces[pc];
+    const bool firstCall = !trace.Called;
+    trace.Called = true;
+
+    if (firstCall)
+        LOGF("%s: first call this visit. Host thread: %s. Target thread: %s.", name, DescribeThread(ogThread).c_str(), DescribeThread(thread).c_str());
+
     curThread = thread;
     rage::scrThread::SetCurrentThreadActive(true);
 
@@ -59,7 +134,11 @@ bool ScriptFunction::CallImpl(rage::scrThread* thread, rage::scrProgram* program
 
     bool completed = true;
     const auto startTime = GetTickCount64();
-    while (g_RunScriptThread(stack, g_ScriptGlobals, program, ctx) == rage::scrThreadState::IDLE)
+    int yields = 0;
+    bool logYields = false;
+    uint64_t lastYieldLog = 0;
+    auto result = g_RunScriptThread(stack, g_ScriptGlobals, program, ctx);
+    while (result == rage::scrThreadState::IDLE)
     {
         // A yielding function can wait forever on something that never happens in SP
         // (e.g. am_mp_arcade's cleanup), so callers can choose to give up after a while.
@@ -69,8 +148,32 @@ bool ScriptFunction::CallImpl(rage::scrThread* thread, rage::scrProgram* program
             break;
         }
 
+        const auto now = GetTickCount64();
+        bool logThisYield = false;
+        if (yields++ == 0)
+            logThisYield = logYields = trace.YieldingCalls++ < MAX_LOGS_PER_FUNCTION;
+        else
+            logThisYield = now - lastYieldLog >= YIELD_LOG_INTERVAL_MS;
+
+        if (logThisYield || (yields == 1 && !logYields))
+            lastYieldLog = now;
+
+        if (logThisYield)
+            LOGF("%s: yielded (yield %d, %llu ms so far, wait timer %f). Current thread: %s.", name, yields, now - startTime, *ctx->WaitTimer(), DescribeThread(curThread).c_str());
+
         WAIT(static_cast<DWORD>(*ctx->WaitTimer() * 1000.0f)); // for yielding functions (e.g., calling WAIT)
+
+        if (logThisYield)
+            LOGF("%s: resumed. Current thread: %s.", name, DescribeThread(curThread).c_str());
+
+        result = g_RunScriptThread(stack, g_ScriptGlobals, program, ctx);
     }
+
+    const auto elapsed = GetTickCount64() - startTime;
+    const bool currentChanged = yields == 0 && curThread != thread;
+    const bool targetChanged = *thread->Context()->State() != ogState;
+    const std::string currentAfter = DescribeThread(curThread);
+    const std::string targetAfter = DescribeThread(thread);
 
     curThread = ogThread;
     rage::scrThread::SetCurrentThreadActive(ogThread != nullptr);
@@ -84,6 +187,14 @@ bool ScriptFunction::CallImpl(rage::scrThread* thread, rage::scrProgram* program
     // if the script decided to terminate itself (e.g. via cleanup), we let it die.
     if (*thread->Context()->State() != ogState && *thread->Context()->State() != rage::scrThreadState::KILLED)
         *thread->Context()->State() = ogState;
+
+    const bool hostChanged = ogThread && (*ogThread->Context()->Id() != hostId || *ogThread->Context()->State() != hostState);
+    if (hostChanged)
+        LOGF("%s: HOST THREAD CHANGED during the call: id %u -> %u, state %u -> %u.", name, hostId, *ogThread->Context()->Id(), static_cast<uint32_t>(hostState), static_cast<uint32_t>(*ogThread->Context()->State()));
+
+    const bool logStateChange = (targetChanged || currentChanged) && trace.StateChanges++ < MAX_LOGS_PER_FUNCTION;
+    if (firstCall || hostChanged || logStateChange || logYields || elapsed >= SLOW_CALL_MS)
+        LOGF("%s: returned (completed %d, VM result %u, %llu ms, %d yields). Before restoring, current thread: %s, target thread: %s.", name, completed, static_cast<uint32_t>(result), elapsed, yields, currentAfter.c_str(), targetAfter.c_str());
 
     if (returnValue && completed)
         std::memcpy(returnValue, stack + topStack, returnSize);

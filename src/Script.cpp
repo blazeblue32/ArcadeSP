@@ -253,6 +253,8 @@ void LaunchScript()
     if (g_Arcade.State != Arcade::eState::LAUNCH_SCRIPT)
         return;
 
+    ScriptFunction::ResetTrace();
+
     const auto requestTime = GetTickCount64();
     while (!SCRIPT::HAS_SCRIPT_WITH_NAME_HASH_LOADED("am_mp_arcade"_J))
     {
@@ -379,12 +381,49 @@ void UpdatePlayerVisibility()
     ENTITY::SET_ENTITY_VISIBLE(PLAYER::PLAYER_PED_ID(), visible, FALSE);
 }
 
+// Debug logging: describes the thread this mod is currently running on.
+std::string HostThread()
+{
+    return ScriptFunction::DescribeThread(rage::scrThread::GetCurrentThread());
+}
+
+// Debug logging: shows that the mod is still running, and any screen fade it didn't start.
+void LogArcadeStatus()
+{
+    static uint64_t lastHeartbeat = 0;
+    static int lastFade = 0;
+
+    const int fade = CAM::IS_SCREEN_FADED_OUT() ? 2 : CAM::IS_SCREEN_FADING_OUT() ? 1 : 0;
+    if (fade != lastFade)
+    {
+        // Right after entry this may report the mod's own fade in still finishing.
+        LOGF("Screen fade changed while ready: %s.", fade == 2 ? "faded out" : fade == 1 ? "fading out" : "not faded out");
+        lastFade = fade;
+    }
+
+    const auto now = GetTickCount64();
+    if (now - lastHeartbeat >= 5000)
+    {
+        const auto coords = ENTITY::GET_ENTITY_COORDS(PLAYER::PLAYER_PED_ID(), TRUE);
+        LOGF("Still running. Player at %.2f, %.2f, %.2f. Host thread: %s.", coords.x, coords.y, coords.z, HostThread().c_str());
+        lastHeartbeat = now;
+    }
+}
+
 void UpdateExit()
 {
     if (g_Arcade.State != Arcade::eState::READY)
         return;
 
-    if (ENTITY::IS_ENTITY_IN_ANGLED_AREA(PLAYER::PLAYER_PED_ID(), 2737.304f, -373.593f, -48.979f, 2738.514f, -373.562f, -46.750f, 1.500f, FALSE, TRUE, 1))
+    static bool wasAtExit = false;
+    const bool atExit = ENTITY::IS_ENTITY_IN_ANGLED_AREA(PLAYER::PLAYER_PED_ID(), 2737.304f, -373.593f, -48.979f, 2738.514f, -373.562f, -46.750f, 1.500f, FALSE, TRUE, 1);
+    if (atExit != wasAtExit)
+    {
+        LOGF("Player %s the exit area.", atExit ? "entered" : "left");
+        wasAtExit = atExit;
+    }
+
+    if (atExit)
     {
         if (!HUD::IS_HELP_MESSAGE_BEING_DISPLAYED())
         {
@@ -396,7 +435,12 @@ void UpdateExit()
         {
             HUD::CLEAR_HELP(TRUE);
 
+            LOG("Exit control pressed.");
             g_Arcade.State = Arcade::eState::CLEANUP;
+        }
+        else if (PAD::IS_DISABLED_CONTROL_JUST_PRESSED(2, eControl::ControlContext))
+        {
+            LOG("Exit control pressed, but the control is disabled.");
         }
     }
     else
@@ -413,11 +457,16 @@ void UpdateBoundsCheck()
         return;
 
     if (!ENTITY::IS_ENTITY_IN_AREA(PLAYER::PLAYER_PED_ID(), 2661.738f, -402.823f, -57.637f, 2741.5615f, -351.346f, -44.5974f, FALSE, TRUE, 0))
+    {
+        LOG("Player left the arcade bounds, forcing cleanup.");
         g_Arcade.State = Arcade::eState::FORCE_CLEANUP;
+    }
 }
 
 void Cleanup(bool force)
 {
+    LOGF("Cleanup started (force %d). Host thread: %s.", force, HostThread().c_str());
+
     if (!force)
     {
         PLAYER::SET_PLAYER_CONTROL(PLAYER::PLAYER_ID(), FALSE, 0);
@@ -426,6 +475,8 @@ void Cleanup(bool force)
         CAM::DO_SCREEN_FADE_OUT(1000);
         if (!WaitForFadeOut())
             LOG("Fade out timed out, cleaning up anyway.");
+
+        LOG("Fade out done.");
     }
 
     *getGlobalPtr(g_ScriptData.Glb.Gpbd.Index + (1 + (0 * g_ScriptData.Glb.Gpbd.Size)) + g_ScriptData.Glb.Gpbd.SimpleInteriorData + g_ScriptData.Glb.Gpbd.CurSimpleInterior) = -1;
@@ -435,11 +486,17 @@ void Cleanup(bool force)
     {
         // This will make other scripts started by am_mp_arcade terminate as well.
         // In SP it can keep yielding forever (infinite black screen when leaving), so give up after a while.
+        LOG("Calling am_mp_arcade cleanup.");
         if (!g_Arcade.Cleanup(CLEANUP_TIMEOUT_MS))
             LOG("am_mp_arcade cleanup timed out, killing the script.");
 
+        LOGF("am_mp_arcade cleanup call is over. Script alive: %d. Host thread: %s.", g_Arcade.IsThreadAlive(), HostThread().c_str());
+
         if (g_Arcade.IsThreadAlive())
+        {
             g_Arcade.Thread->Kill();
+            LOGF("Killed am_mp_arcade. Host thread: %s.", HostThread().c_str());
+        }
     }
 
     if (!force)
@@ -453,7 +510,11 @@ void Cleanup(bool force)
         ENTITY::SET_ENTITY_HEADING(PLAYER::PLAYER_PED_ID(), heading);
         CAM::SET_GAMEPLAY_CAM_RELATIVE_HEADING(0.0f);
 
+        LOGF("Moved player outside, waiting before fading in. Host thread: %s.", HostThread().c_str());
+
         WAIT(2000);
+
+        LOG("Resumed after waiting, fading in.");
 
         CAM::DO_SCREEN_FADE_IN(1000);
     }
@@ -495,6 +556,7 @@ void Run()
             g_Arcade.State = Arcade::eState::FORCE_CLEANUP;
             break;
         }
+        LogArcadeStatus();
         UpdateArcade();
         UpdatePlayerVisibility();
         UpdateExit();
@@ -613,6 +675,8 @@ void ScriptMain()
         g_IsEnhanced = true;
 
     LOGF("Game type is %s. Game version is %d.", g_IsEnhanced ? "Enhanced" : "Legacy", static_cast<int>(g_GameVersion));
+
+    LOG("Debug build: exit hang logging.");
 
     if (!Init())
         return;

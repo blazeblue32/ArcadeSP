@@ -36,6 +36,11 @@ public:
         }
     }
 
+    // Debug logging: forget which functions were already logged (call at the start of each visit).
+    static void ResetTrace();
+    // Debug logging: "name (id N, state N)". State 0 running, 1 waiting, 2 killed, 3 paused.
+    static std::string DescribeThread(rage::scrThread* thread);
+
     // Calls a function that takes no arguments and returns nothing, giving up if it is still
     // yielding after timeoutMs. Returns false if it timed out (or could not be called).
     static bool CallWithTimeout(rage::scrThread* thread, rage::scrProgram* program, uint32_t pc, uint32_t timeoutMs)
