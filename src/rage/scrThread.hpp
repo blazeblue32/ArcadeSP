@@ -74,6 +74,11 @@ namespace rage
         static void SetCurrentThreadActive(bool active);
         static scrThread* GetThread(uint32_t hash);
 
+        // Debug logging: true if the pointer is in the game's script thread list. Safe for any value.
+        static bool IsListed(const scrThread* thread);
+        // Debug logging: reports where thread local storage holds script thread pointers.
+        static void LogThreadLocalStorage(uint32_t currentThreadId);
+
     private:
         struct scrThread_GEN8
         {

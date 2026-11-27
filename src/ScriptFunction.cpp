@@ -65,8 +65,13 @@ std::string ScriptFunction::DescribeThread(rage::scrThread* thread)
     if (!thread)
         return "none";
 
+    // The "current thread" slot can hold something that isn't a thread, so check before reading it.
     char buffer[128];
-    snprintf(buffer, sizeof(buffer), "%.63s (id %u, state %u)", thread->ScriptName(), *thread->Context()->Id(), static_cast<uint32_t>(*thread->Context()->State()));
+    if (rage::scrThread::IsListed(thread))
+        snprintf(buffer, sizeof(buffer), "%.63s (id %u, state %u)", thread->ScriptName(), *thread->Context()->Id(), static_cast<uint32_t>(*thread->Context()->State()));
+    else
+        snprintf(buffer, sizeof(buffer), "not a script thread (value %p)", static_cast<void*>(thread));
+
     return buffer;
 }
 
@@ -103,9 +108,10 @@ bool ScriptFunction::CallImpl(rage::scrThread* thread, rage::scrProgram* program
     auto ogThread = curThread;
     auto ogState = *thread->Context()->State();
 
-    // ogThread is the thread this mod itself runs on (created by Script Hook V).
-    const uint32_t hostId = ogThread ? *ogThread->Context()->Id() : 0;
-    const auto hostState = ogThread ? *ogThread->Context()->State() : rage::scrThreadState::KILLED;
+    // ogThread should be the thread this mod itself runs on (created by Script Hook V).
+    const bool hostKnown = rage::scrThread::IsListed(ogThread);
+    const uint32_t hostId = hostKnown ? *ogThread->Context()->Id() : 0;
+    const auto hostState = hostKnown ? *ogThread->Context()->State() : rage::scrThreadState::KILLED;
 
     const char* name = FunctionName(pc);
     auto& trace = g_CallTraces[pc];
@@ -188,7 +194,7 @@ bool ScriptFunction::CallImpl(rage::scrThread* thread, rage::scrProgram* program
     if (*thread->Context()->State() != ogState && *thread->Context()->State() != rage::scrThreadState::KILLED)
         *thread->Context()->State() = ogState;
 
-    const bool hostChanged = ogThread && (*ogThread->Context()->Id() != hostId || *ogThread->Context()->State() != hostState);
+    const bool hostChanged = hostKnown && (*ogThread->Context()->Id() != hostId || *ogThread->Context()->State() != hostState);
     if (hostChanged)
         LOGF("%s: HOST THREAD CHANGED during the call: id %u -> %u, state %u -> %u.", name, hostId, *ogThread->Context()->Id(), static_cast<uint32_t>(hostState), static_cast<uint32_t>(*ogThread->Context()->State()));
 

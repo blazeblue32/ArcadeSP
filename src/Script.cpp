@@ -676,10 +676,12 @@ void ScriptMain()
 
     LOGF("Game type is %s. Game version is %d.", g_IsEnhanced ? "Enhanced" : "Legacy", static_cast<int>(g_GameVersion));
 
-    LOG("Debug build: exit hang logging.");
+    LOG("Debug build: exit hang logging with thread storage probe.");
 
     if (!Init())
         return;
+
+    rage::scrThread::LogThreadLocalStorage(SCRIPT::GET_ID_OF_THIS_THREAD());
 
     while (true)
     {
