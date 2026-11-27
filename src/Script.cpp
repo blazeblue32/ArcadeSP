@@ -10,6 +10,8 @@
 #include "rage/scrThread.hpp"
 #include "rage/scrValue.hpp"
 #include <natives.h>
+#include <cmath>
+#include <string>
 
 struct Arcade
 {
@@ -440,28 +442,63 @@ std::string NazarClips(Object object, std::string* positions = nullptr)
     return playing;
 }
 
-// Diagnostic for Madam Nazar's mouth animation: F9 holds a few frozen poses in turn and logs her
-// skeleton in each, to show which bones the mouth moves, with and without her body under it.
-struct NazarPose
+// Test for Madam Nazar's mouth animation: F9 tries different ways of layering it over her body
+// animation, and checks from her bones whether each one adds the mouth on top.
+struct NazarLayer
+{
+    const char* Clip; // null leaves the layer empty
+    float Phase;
+    int Flags;
+};
+
+enum class eNazarEntityClip
+{
+    NONE,
+    BODY_FIRST, // the body played as a plain entity animation, then the layers
+    MOUTH_LAST  // the layers, then the mouth played as a plain entity animation
+};
+
+struct NazarVariant
 {
     const char* Name;
-    const char* LowClip; // low priority layer, or null
-    float LowPhase;
-    const char* MidClip; // middle layer, or null
-    float MidPhase;
+    NazarLayer Low, Mid, High;
+    eNazarEntityClip EntityClip;
 };
 
-constexpr NazarPose NAZAR_POSES[] = {
-    {"nothing playing", nullptr, 0.0f, nullptr, 0.0f},
-    {"body only", "prop_body_loop", 0.25f, nullptr, 0.0f},
-    {"body and mouth, as the game does it", "prop_body_loop", 0.25f, "prop_mouth_loop", 0.5f},
-    {"mouth only, replacing", "prop_mouth_loop", 0.5f, nullptr, 0.0f},
-    {"mouth only, added on top", nullptr, 0.0f, "prop_mouth_loop", 0.5f},
+constexpr NazarLayer NO_LAYER = {nullptr, 0.0f, 0};
+constexpr NazarLayer Body(int flags) { return {"prop_body_loop", 0.25f, flags}; }
+constexpr NazarLayer Mouth(int flags) { return {"prop_mouth_loop", 0.5f, flags}; }
+
+// Flags: 1 looped, 16 upper body, 32 secondary, 256 additive. Her script uses Body(1) and Mouth(289).
+constexpr NazarVariant NAZAR_VARIANTS[] = {
+    {"body only (reference)", Body(1), NO_LAYER, NO_LAYER, eNazarEntityClip::NONE},
+    {"the game's own way", Body(1), Mouth(289), NO_LAYER, eNazarEntityClip::NONE},
+    {"mouth not secondary", Body(1), Mouth(257), NO_LAYER, eNazarEntityClip::NONE},
+    {"mouth not looped", Body(1), Mouth(288), NO_LAYER, eNazarEntityClip::NONE},
+    {"mouth additive only", Body(1), Mouth(256), NO_LAYER, eNazarEntityClip::NONE},
+    {"mouth marked upper body", Body(1), Mouth(305), NO_LAYER, eNazarEntityClip::NONE},
+    {"body secondary too", Body(33), Mouth(289), NO_LAYER, eNazarEntityClip::NONE},
+    {"mouth in the top layer", Body(1), NO_LAYER, Mouth(289), eNazarEntityClip::NONE},
+    {"mouth in the top layer, not secondary", Body(1), NO_LAYER, Mouth(257), eNazarEntityClip::NONE},
+    {"mouth below, body above", Mouth(289), Body(1), NO_LAYER, eNazarEntityClip::NONE},
+    {"mouth in the middle, body on top", NO_LAYER, Mouth(289), Body(1), eNazarEntityClip::NONE},
+    {"body as entity animation, mouth layered", NO_LAYER, Mouth(289), NO_LAYER, eNazarEntityClip::BODY_FIRST},
+    {"body layered, mouth as entity animation", Body(1), NO_LAYER, NO_LAYER, eNazarEntityClip::MOUTH_LAST},
 };
 
-// One layer of TASK::PLAY_ENTITY_SCRIPTED_ANIM, held still at the given phase. A null clip leaves
-// the layer empty.
-std::array<rage::scrValue, 22> MakeScriptedAnim(const char* dict, const char* clip, int flags, float phase)
+// Her skeleton has nine bones. Going by their positions, 4 and 8 are the arms and 7 is the jaw.
+constexpr int NAZAR_BONES = 9;
+constexpr int NAZAR_ARMS[] = {4, 8};
+constexpr int NAZAR_JAW = 7;
+
+struct NazarSkeleton
+{
+    Vector3 Position[NAZAR_BONES];
+    Vector3 Rotation[NAZAR_BONES];
+};
+
+// One layer of TASK::PLAY_ENTITY_SCRIPTED_ANIM, held still at its phase.
+std::array<rage::scrValue, 22> MakeScriptedAnim(const char* dict, const NazarLayer& layer)
 {
     std::array<rage::scrValue, 22> data;
     for (auto& field : data)
@@ -473,14 +510,14 @@ std::array<rage::scrValue, 22> MakeScriptedAnim(const char* dict, const char* cl
     data[18].Float = 0.125f;  // blend out
     data[19].Int = -1;        // play time
 
-    if (clip)
+    if (layer.Clip)
     {
         data[0].Int = 1;
         data[1].String = dict;
-        data[2].String = clip;
-        data[3].Float = phase;
+        data[2].String = layer.Clip;
+        data[3].Float = layer.Phase;
         data[4].Float = 0.0f; // rate 0 holds the pose
-        data[20].Int = flags;
+        data[20].Int = layer.Flags;
     }
 
     return data;
@@ -494,35 +531,95 @@ void StopNazarAnims(Object nazar, const char* dict)
     ENTITY::STOP_ENTITY_ANIM(nazar, "prop_mouth_loop", dict, -8.0f);
 }
 
-void ApplyNazarPose(Object nazar, const char* dict, const NazarPose& pose)
+void ApplyNazarVariant(Object nazar, const char* dict, const NazarVariant& variant)
 {
     StopNazarAnims(nazar, dict);
-    if (!pose.LowClip && !pose.MidClip)
-        return;
 
-    // The flags her script uses: 1 (looped) for the low layer, 289 (looped, secondary, additive) above it.
-    auto low = MakeScriptedAnim(dict, pose.LowClip, 1, pose.LowPhase);
-    auto mid = MakeScriptedAnim(dict, pose.MidClip, 289, pose.MidPhase);
-    auto high = MakeScriptedAnim(dict, nullptr, 0, 0.0f);
-    TASK::PLAY_ENTITY_SCRIPTED_ANIM(nazar, reinterpret_cast<int*>(low.data()), reinterpret_cast<int*>(mid.data()), reinterpret_cast<int*>(high.data()), 0.125f, 0.125f);
+    if (variant.EntityClip == eNazarEntityClip::BODY_FIRST)
+        ENTITY::PLAY_ENTITY_ANIM(nazar, "prop_body_loop", dict, 8.0f, TRUE, FALSE, FALSE, Body(1).Phase, 0);
+
+    if (variant.Low.Clip || variant.Mid.Clip || variant.High.Clip)
+    {
+        auto low = MakeScriptedAnim(dict, variant.Low);
+        auto mid = MakeScriptedAnim(dict, variant.Mid);
+        auto high = MakeScriptedAnim(dict, variant.High);
+        TASK::PLAY_ENTITY_SCRIPTED_ANIM(nazar, reinterpret_cast<int*>(low.data()), reinterpret_cast<int*>(mid.data()), reinterpret_cast<int*>(high.data()), 0.125f, 0.125f);
+    }
+
+    if (variant.EntityClip == eNazarEntityClip::MOUTH_LAST)
+        ENTITY::PLAY_ENTITY_ANIM(nazar, "prop_mouth_loop", dict, 8.0f, TRUE, FALSE, FALSE, Mouth(0).Phase, 256);
 }
 
-// One line per bone: pose, bone, object position, object rotation, world position.
-void LogNazarSkeleton(Object nazar, int pose)
+// Plain entity animations take their speed and position separately.
+void HoldNazarEntityClip(Object nazar, const char* dict, eNazarEntityClip entityClip)
 {
-    std::string positions;
-    NazarClips(nazar, &positions);
+    if (entityClip == eNazarEntityClip::NONE)
+        return;
 
-    const int bones = ENTITY::GET_ENTITY_BONE_COUNT(nazar);
-    LOGF("Pose %d (%s): %d bones, playing: %s", pose + 1, NAZAR_POSES[pose].Name, bones, positions.empty() ? "none of her clips" : positions.c_str());
-
-    for (int i = 0; i < bones && i < 256; i++)
+    const auto layer = entityClip == eNazarEntityClip::BODY_FIRST ? Body(1) : Mouth(0);
+    if (ENTITY::IS_ENTITY_PLAYING_ANIM(nazar, dict, layer.Clip, 3))
     {
-        const auto position = ENTITY::GET_ENTITY_BONE_OBJECT_POSTION(nazar, i);
-        const auto rotation = ENTITY::GET_ENTITY_BONE_OBJECT_ROTATION(nazar, i);
-        const auto world = ENTITY::GET_ENTITY_BONE_POSTION(nazar, i);
-        LOGF("BONE,%d,%d,%.5f,%.5f,%.5f,%.3f,%.3f,%.3f,%.4f,%.4f,%.4f", pose + 1, i, position.x, position.y, position.z, rotation.x, rotation.y, rotation.z, world.x, world.y, world.z);
+        ENTITY::SET_ENTITY_ANIM_SPEED(nazar, dict, layer.Clip, 0.0f);
+        ENTITY::SET_ENTITY_ANIM_CURRENT_TIME(nazar, dict, layer.Clip, layer.Phase);
     }
+}
+
+bool IsSameAngle(float a, float b)
+{
+    return std::fabs(std::remainder(a - b, 360.0f)) <= 1.0f;
+}
+
+bool IsSameRotation(const Vector3& a, const Vector3& b)
+{
+    return IsSameAngle(a.x, b.x) && IsSameAngle(a.y, b.y) && IsSameAngle(a.z, b.z);
+}
+
+// Logs the pose and returns whether the mouth was added on top of the body: both animations
+// playing, the arms where the body animation puts them, and the jaw turned but still in place.
+bool CheckNazarVariant(Object nazar, int index, NazarSkeleton& reference)
+{
+    const int bones = ENTITY::GET_ENTITY_BONE_COUNT(nazar);
+    if (bones != NAZAR_BONES)
+    {
+        LOGF("Variant %d: unexpected bone count %d.", index + 1, bones);
+        return false;
+    }
+
+    NazarSkeleton skeleton;
+    for (int i = 0; i < NAZAR_BONES; i++)
+    {
+        skeleton.Position[i] = ENTITY::GET_ENTITY_BONE_OBJECT_POSTION(nazar, i);
+        skeleton.Rotation[i] = ENTITY::GET_ENTITY_BONE_OBJECT_ROTATION(nazar, i);
+
+        const auto& position = skeleton.Position[i];
+        const auto& rotation = skeleton.Rotation[i];
+        LOGF("BONE,%d,%d,%.5f,%.5f,%.5f,%.3f,%.3f,%.3f", index + 1, i, position.x, position.y, position.z, rotation.x, rotation.y, rotation.z);
+    }
+
+    std::string positions;
+    const auto playing = NazarClips(nazar, &positions);
+
+    if (index == 0)
+    {
+        reference = skeleton;
+        LOGF("Variant 1 (%s): reference taken. Playing: %s", NAZAR_VARIANTS[0].Name, positions.c_str());
+        return false;
+    }
+
+    bool armsKept = true;
+    for (int arm : NAZAR_ARMS)
+        armsKept = armsKept && IsSameRotation(skeleton.Rotation[arm], reference.Rotation[arm]);
+
+    const auto& jaw = skeleton.Position[NAZAR_JAW];
+    const auto& jawReference = reference.Position[NAZAR_JAW];
+    const float jawDistance = std::hypot(jaw.x - jawReference.x, jaw.y - jawReference.y, jaw.z - jawReference.z);
+    const bool jawTurned = !IsSameRotation(skeleton.Rotation[NAZAR_JAW], reference.Rotation[NAZAR_JAW]);
+    const bool bothPlaying = playing.find("prop_body_loop ") != std::string::npos && playing.find("prop_mouth_loop") != std::string::npos;
+
+    const bool passed = bothPlaying && armsKept && jawDistance <= 0.02f && jawTurned;
+    LOGF("Variant %d (%s): %s. Both playing %d, arms kept %d, jaw moved %.4f m, jaw turned %d. Playing: %s", index + 1, NAZAR_VARIANTS[index].Name,
+        passed ? "PASS" : "fail", bothPlaying, armsKept, jawDistance, jawTurned, positions.empty() ? "none of her clips" : positions.c_str());
+    return passed;
 }
 
 void ShowNotification(const char* text)
@@ -532,40 +629,46 @@ void ShowNotification(const char* text)
     HUD::END_TEXT_COMMAND_THEFEED_POST_TICKER(FALSE, FALSE);
 }
 
-void UpdateNazarPoses()
+void UpdateNazarTest()
 {
-    constexpr uint64_t LOG_AFTER_MS = 2500;
-    constexpr uint64_t POSE_MS = 5000;
+    constexpr uint64_t CHECK_AFTER_MS = 1500;
+    constexpr uint64_t VARIANT_MS = 2000;
+    constexpr uint64_t PASSED_VARIANT_MS = 8000; // longer, so it can be looked at
     constexpr uint64_t LOAD_TIMEOUT_MS = 5000;
+    static constexpr int NUM_VARIANTS = static_cast<int>(std::size(NAZAR_VARIANTS));
 
-    static const char* dict = nullptr; // set while the diagnostic is loading or running
+    static const char* dict = nullptr; // set while the test is loading or running
     static Object nazar = 0;
-    static int pose = -1;
+    static int variant = -1;
     static uint64_t startTime = 0;
-    static bool logged = false;
+    static bool checked = false;
+    static bool passed = false;
+    static NazarSkeleton reference;
+    static std::string passes;
 
     const bool pressed = IsKeyJustUp(VK_F9);
     const auto now = GetTickCount64();
 
-    auto finish = [](const char* message) {
-        ShowNotification(message);
-        LOGF("%s", message);
+    auto finish = [](const std::string& message) {
+        ShowNotification(message.c_str());
+        LOGF("%s", message.c_str());
         if (ENTITY::DOES_ENTITY_EXIST(nazar))
             StopNazarAnims(nazar, dict);
         STREAMING::REMOVE_ANIM_DICT(dict);
         dict = nullptr;
-        pose = -1;
+        variant = -1;
     };
 
     auto start = [](int next) {
-        pose = next;
+        variant = next;
         startTime = GetTickCount64();
-        logged = false;
+        checked = false;
+        passed = false;
 
         char message[96];
-        snprintf(message, sizeof(message), "Nazar pose %d of %d: %s", next + 1, static_cast<int>(std::size(NAZAR_POSES)), NAZAR_POSES[next].Name);
+        snprintf(message, sizeof(message), "Nazar %d of %d: %s", next + 1, NUM_VARIANTS, NAZAR_VARIANTS[next].Name);
         ShowNotification(message);
-        ApplyNazarPose(nazar, dict, NAZAR_POSES[next]);
+        ApplyNazarVariant(nazar, dict, NAZAR_VARIANTS[next]);
     };
 
     if (!dict)
@@ -584,7 +687,8 @@ void UpdateNazarPoses()
 
         // The same choice of animations her script makes.
         dict = ENTITY::GET_ENTITY_MODEL(PLAYER::PLAYER_PED_ID()) == "MP_F_Freemode_01"_J ? "ANIM_HEIST@ARCADE@FORTUNE@FEMALE@" : "ANIM_HEIST@ARCADE@FORTUNE@MALE@";
-        LOGF("F9 pressed, logging Nazar's poses with %s.", dict);
+        LOGF("F9 pressed, testing ways of layering Nazar's mouth with %s.", dict);
+        passes.clear();
         startTime = now;
         STREAMING::REQUEST_ANIM_DICT(dict);
         return;
@@ -592,28 +696,42 @@ void UpdateNazarPoses()
 
     if (!ENTITY::DOES_ENTITY_EXIST(nazar))
     {
-        finish("Nazar poses stopped: she is gone.");
+        finish("Nazar test stopped: she is gone.");
+        return;
     }
-    else if (pose < 0)
+
+    if (variant < 0)
     {
         if (STREAMING::HAS_ANIM_DICT_LOADED(dict))
             start(0);
         else if (now - startTime >= LOAD_TIMEOUT_MS)
-            finish("Nazar poses stopped: her animations did not load.");
+            finish("Nazar test stopped: her animations did not load.");
         else
             STREAMING::REQUEST_ANIM_DICT(dict);
+        return;
     }
-    else if (!logged && now - startTime >= LOG_AFTER_MS)
+
+    HoldNazarEntityClip(nazar, dict, NAZAR_VARIANTS[variant].EntityClip);
+
+    if (!checked && now - startTime >= CHECK_AFTER_MS)
     {
-        LogNazarSkeleton(nazar, pose);
-        logged = true;
+        checked = true;
+        passed = CheckNazarVariant(nazar, variant, reference);
+        if (passed)
+        {
+            passes += " " + std::to_string(variant + 1);
+
+            char message[96];
+            snprintf(message, sizeof(message), "Nazar %d PASSED the bone check", variant + 1);
+            ShowNotification(message);
+        }
     }
-    else if (now - startTime >= POSE_MS)
+    else if (now - startTime >= (passed ? PASSED_VARIANT_MS : VARIANT_MS))
     {
-        if (pose + 1 < static_cast<int>(std::size(NAZAR_POSES)))
-            start(pose + 1);
+        if (variant + 1 < NUM_VARIANTS)
+            start(variant + 1);
         else
-            finish("Nazar poses finished.");
+            finish("Nazar test finished. Passed:" + (passes.empty() ? std::string(" none") : passes));
     }
 }
 
@@ -764,7 +882,7 @@ void Run()
             break;
         }
         LogArcadeStatus();
-        UpdateNazarPoses();
+        UpdateNazarTest();
         UpdateArcade();
         UpdatePlayerVisibility();
         UpdateExit();
@@ -890,7 +1008,7 @@ void ScriptMain()
 
     LOGF("Game type is %s. Game version is %d.", g_IsEnhanced ? "Enhanced" : "Legacy", static_cast<int>(g_GameVersion));
 
-    LOG("Debug build: exit hang fix, Madam Nazar pose logging (F9).");
+    LOG("Debug build: exit hang fix, Madam Nazar layering test (F9).");
 
     if (!Init())
         return;
