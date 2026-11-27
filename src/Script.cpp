@@ -10,6 +10,7 @@
 #include "rage/scrThread.hpp"
 #include "rage/scrValue.hpp"
 #include <natives.h>
+#include <cmath>
 
 struct Arcade
 {
@@ -26,6 +27,7 @@ struct Arcade
 
     int Location = 0;
     eState State = eState::IDLE;
+    bool EntryArmed = true; // false after leaving, until the player has walked away from the markers
     Blip Blips[NUM_ARCADE_LOCATIONS] = {};
     rage::scrThread* Thread = nullptr;
     rage::scrProgram* Program = nullptr;
@@ -173,15 +175,36 @@ void UpdateMarkers()
     }
 }
 
+// Whether the player is within this distance of any entry marker, ignoring height.
+bool IsPlayerNearEntry(float distance)
+{
+    const auto position = ENTITY::GET_ENTITY_COORDS(PLAYER::PLAYER_PED_ID(), TRUE);
+    for (const auto& coords : g_ArcadeEntryCoords)
+    {
+        if (std::hypot(position.x - coords.x, position.y - coords.y) <= distance)
+            return true;
+    }
+
+    return false;
+}
+
 void UpdateEntry()
 {
     if (g_Arcade.State != Arcade::eState::IDLE)
         return;
 
+    // Leaving puts the player on a marker, so wait until they have walked away before using it again.
+    if (!g_Arcade.EntryArmed)
+    {
+        g_Arcade.EntryArmed = !IsPlayerNearEntry(2.0f);
+        return;
+    }
+
     for (int i = 0; i < NUM_ARCADE_LOCATIONS; i++)
     {
         auto& coords = g_ArcadeEntryCoords[i];
-        if (ENTITY::IS_ENTITY_AT_COORD(PLAYER::PLAYER_PED_ID(), coords.x, coords.y, coords.z, 1.0f, 1.0f, 1.0f, FALSE, TRUE, 0))
+        // The player's position is about 1 m above the marker, so allow more than that in height.
+        if (ENTITY::IS_ENTITY_AT_COORD(PLAYER::PLAYER_PED_ID(), coords.x, coords.y, coords.z, 1.0f, 1.0f, 2.0f, FALSE, TRUE, 0))
         {
             g_Arcade.Location = i;
             g_Arcade.State = Arcade::eState::FADE_OUT;
@@ -407,6 +430,7 @@ void Cleanup(bool force)
 
     g_Arcade.Location = -1;
     g_Arcade.State = Arcade::eState::IDLE;
+    g_Arcade.EntryArmed = false;
     g_Arcade.Thread = nullptr;
     g_Arcade.Program = nullptr;
 

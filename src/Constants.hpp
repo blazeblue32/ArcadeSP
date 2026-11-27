@@ -37,13 +37,14 @@ constexpr Vector3 g_ArcadeBlipCoords[] = {
     {758.3455f, -815.9312f, 25.2905f}
 };
 
+// In front of each door. These are also the exit spots, see g_ArcadeExitCoords.
 constexpr Vector3 g_ArcadeEntryCoords[] = {
-    {-245.64f, 6210.96f, 30.94f},
-    {1695.85f, 4783.85f, 41.02f},
-    {-115.17f, -1771.64f, 28.86f},
-    {-601.11f, 280.47f, 81.04f},
-    {-1269.72f, -304.09f, 36.0f},
-    {758.46f, -814.57f, 25.3f}
+    {-248.1222f, 6212.625f, 30.944f},
+    {1695.4316f, 4785.1533f, 40.9945f},
+    {-116.2575f, -1772.1418f, 28.8594f},
+    {-599.5079f, 279.6345f, 81.0742f},
+    {-1269.7025f, -305.4233f, 35.9952f},
+    {759.0959f, -816.0111f, 25.2974f}
 };
 
 constexpr std::pair<Vector3, float> g_ArcadeExitCoords[] = {
