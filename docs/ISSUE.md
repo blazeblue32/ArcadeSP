@@ -10,15 +10,19 @@ Entering an arcade and playing the cabinets works. Pressing E at the exit fades 
 ```
 There is no `Cleaned up script.` after pressing E.
 
-**Likely cause**
-`Cleanup(false)` calls `g_Arcade.Cleanup()` (am_mp_arcade's own cleanup function, new in 1.4). `ScriptFunction::CallImpl` loops while the function returns `IDLE`, so if that cleanup keeps yielding in SP (presumably waiting on something that only happens in Online), the mod never reaches the teleport and `DO_SCREEN_FADE_IN`. Another user on the mod page reports the same exit hang and says 1.3 doesn't have it; 1.3.1 did its own cleanup instead of calling the script function.
+**Cause: not confirmed yet**
 
-**Suggested fix** (on my fork: https://github.com/blazeblue32/ArcadeSP, branch `fix-exit-hang`)
-- Optional timeout for yielding script function calls; give am_mp_arcade's cleanup 10 s, then kill the thread and finish the exit as normal.
-- Time out the fade-out waits (5 s) instead of waiting forever.
-- Null checks after `START_NEW_SCRIPT_WITH_NAME_HASH_AND_ARGS` (the thread can be null when no free script stack of that size is left), and force cleanup if am_mp_arcade dies while in the READY state.
+`Cleanup(false)` in 1.4 calls `am_mp_arcade`'s own cleanup function through `ScriptFunction::Call`. Another user on the mod page reports the same exit hang and says 1.3 doesn't have it; 1.3.1 did its own cleanup instead.
 
-Update: I tested a build with that change and it still hangs. No cleanup log line appears at all, so the mod never reaches `Cleanup()`. The hang seems to be earlier: either one of the per-frame `Maintain*` calls into am_mp_arcade stops returning when the player uses the door, or am_mp_arcade starts its own exit transition. I'm adding logging around those calls to narrow it down.
+What the decompiled script shows (root-cause/v-decompiled-scripts, commit `7a800e3`, which may be from an older game build than 3889):
+- The cleanup function (`func_7910`) ends in `TERMINATE_THIS_THREAD()`.
+- `am_mp_arcade.c` has only five `WAIT` calls, all in the entry function and the launch helpers. The cleanup function can't reach any of them, so it doesn't yield.
+
+My first idea, that the cleanup keeps yielding in SP, therefore looks wrong. I tested a build that gives the call a 10 s timeout and it still hangs.
+
+That test log has no line after entering. This does not show that `Cleanup()` was never reached: when the fade out works, nothing is logged until the script call has returned and a further `WAIT(2000)` is over.
+
+Untested idea: the `TERMINATE_THIS_THREAD()` in the cleanup ends up terminating the mod's own Script Hook V thread instead of (or as well as) `am_mp_arcade`, so the mod never resumes to fade back in. That would fit the black screen, the missing log line and other mods carrying on. A debug build that logs each step and the thread states is waiting for an in-game test.
 
 **Setup**
 GTA V Legacy 1.0.3889.0, Script Hook V 3889.0.1158.13, ArcadeSP 1.4. Also running LSPDFR 0.4.9 (RAGE Plugin Hook) and other mods, so this isn't a clean install; I can retest on a clean install if that helps.
