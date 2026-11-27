@@ -1,0 +1,33 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      # ScriptHookV.lib is not in the repo (it ships with the ScriptHookV SDK).
+      # Generate the import library from the export list in lib/ScriptHookV.def instead.
+      - name: Generate ScriptHookV.lib
+        shell: cmd
+        run: lib /nologo /def:lib\ScriptHookV.def /machine:x64 /out:lib\ScriptHookV.lib
+
+      - uses: microsoft/setup-msbuild@v2
+
+      - name: Build
+        run: msbuild ArcadeSP.sln /m /p:Configuration=Release /p:Platform=x64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ArcadeSP
+          path: bin/Release/ArcadeSP.asi
+          if-no-files-found: error
