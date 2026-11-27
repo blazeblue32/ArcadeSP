@@ -21,10 +21,10 @@ What debug builds showed on this setup:
 - The only script thread pointer in the thread local storage block was at `0x2A48`, and it was the mod's own thread.
 - After the cleanup call returned, `am_mp_arcade` was still alive. The last log line was the one just before `Cleanup()`'s `WAIT(2000)`.
 
-That `TERMINATE_THIS_THREAD()` is what ends the mod's thread is inferred from these. I haven't checked which other game builds use the new offset. 1.3.1 didn't call into the script this way, which matches another user's report on the mod page that 1.3 doesn't hang.
+With the offset corrected, the same cleanup call leaves `am_mp_arcade` marked as killed and the mod's thread running, which supports `TERMINATE_THIS_THREAD()` having ended the mod's thread before. I haven't checked which other game builds use the new offset. 1.3.1 didn't call into the script this way, which matches another user's report on the mod page that 1.3 doesn't hang.
 
 **Fix** (on my fork: https://github.com/blazeblue32/ArcadeSP, branch `fix-exit-hang`)
-Look the offset up at startup: the slot holding the running thread's own pointer, followed by the active flag. The mod refuses to start if it can't identify it. Built, not yet tested in game.
+Look the offset up at startup: the slot holding the running thread's own pointer, followed by the active flag. The mod refuses to start if it can't identify it. Tested in game: leaving the arcade fades back in outside (one visit logged so far).
 
 **Setup**
 GTA V Legacy 1.0.3889.0, Script Hook V 3889.0.1158.13, ArcadeSP 1.4. Also running LSPDFR 0.4.9 (RAGE Plugin Hook) and other mods, so this isn't a clean install; I can retest on a clean install if that helps.
