@@ -7,49 +7,52 @@ on:
 
 jobs:
   build:
-    runs-on: windows-latest
+    # Same toolchain as the upstream 1.4 release: VS 2022, MSVC 14.44, v143, /MD.
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
 
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+          toolset: 14.44
 
-      # ScriptHookV.lib is not in the repo (it ships with the ScriptHookV SDK).
+      - name: Check the compiler is MSVC 19.44
+        shell: pwsh
+        run: |
+          $banner = (cmd /c "cl 2>&1") | Out-String
+          $banner
+          if ($banner -notmatch 'Version 19\.44\.') { throw 'Expected cl 19.44.x' }
+
+      # ScriptHookV.lib ships with the ScriptHookV SDK.
       # Generate the import library from the export list in lib/ScriptHookV.def instead.
       - name: Generate ScriptHookV.lib
         shell: cmd
         run: lib /nologo /def:lib\ScriptHookV.def /machine:x64 /out:lib\ScriptHookV.lib
 
-      # Link the C++ runtime statically (/MT). The runner has the newest MSVC, and a DLL built
-      # with it can crash on an older msvcp140.dll (e.g. 14.44 in a Proton prefix).
-      - name: Use static C++ runtime
-        shell: pwsh
-        run: |
-          @'
-          <Project>
-            <ItemDefinitionGroup>
-              <ClCompile>
-                <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
-              </ClCompile>
-            </ItemDefinitionGroup>
-          </Project>
-          '@ | Set-Content Directory.Build.targets
-
       - uses: microsoft/setup-msbuild@v2
 
       - name: Build
-        run: msbuild ArcadeSP.sln /m /p:Configuration=Release /p:Platform=x64
+        shell: pwsh
+        run: |
+          msbuild ArcadeSP.sln /m /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 "/p:VCToolsVersion=$env:VCToolsVersion" /fl "/flp:logfile=msbuild.log;verbosity=detailed"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+          # MSBuild picks its own compiler, so check the one it actually ran.
+          $used = Select-String -Path msbuild.log -Pattern 'VC\\Tools\\MSVC\\([0-9.]+)\\bin\\Host\w+\\x64\\CL\.exe' -AllMatches |
+            ForEach-Object { $_.Matches } | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+          "cl.exe used by MSBuild: $used"
+          if (-not $used -or ($used | Where-Object { $_ -notlike '14.44.*' })) { throw 'MSBuild did not use MSVC 14.44' }
+
+      - name: Check the .asi uses the C++ runtime DLLs (/MD), like upstream
+        shell: pwsh
+        run: |
+          $deps = dumpbin /dependents bin\Release\ArcadeSP.asi
+          $deps
+          if (-not ($deps -match 'MSVCP140\.dll')) { throw 'Expected the .asi to import MSVCP140.dll' }
 
       - uses: actions/upload-artifact@v4
         with:
           name: ArcadeSP
           path: bin/Release/ArcadeSP.asi
           if-no-files-found: error
-
-      - name: Check the .asi has no C++ runtime DLL imports
-        shell: pwsh
-        run: |
-          $deps = dumpbin /dependents bin\Release\ArcadeSP.asi
-          $deps
-          if ($deps -match 'MSVCP140|VCRUNTIME140') { throw 'C++ runtime is still linked dynamically' }
