@@ -10,6 +10,7 @@
 #include "rage/scrThread.hpp"
 #include "rage/scrValue.hpp"
 #include <natives.h>
+#include <cmath>
 
 struct Arcade
 {
@@ -134,6 +135,63 @@ void SpoofGlobals()
     *getGlobalPtr(g_ScriptData.Glb.SmplInteriorData.Index + g_ScriptData.Glb.SmplInteriorData.OwnedFlags) |= (1 << 30); // required for am_mp_arcade
 }
 
+// Marker placement tool (temporary): F9 moves the nearest arcade's entry marker to where the player
+// stands and records it in ArcadeSP-markers.txt. Each arcade's exit spot is left alone.
+std::array<Vector3, NUM_ARCADE_LOCATIONS> g_EntryCoords = std::to_array(g_ArcadeEntryCoords);
+bool g_EntryArmed = true; // false until the player steps off a marker, so it can't trigger at once
+
+void ShowNotification(const char* text)
+{
+    HUD::BEGIN_TEXT_COMMAND_THEFEED_POST("STRING");
+    HUD::ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME(text);
+    HUD::END_TEXT_COMMAND_THEFEED_POST_TICKER(FALSE, FALSE);
+}
+
+void UpdateMarkerPlacement()
+{
+    if (!IsKeyJustUp(VK_F9))
+        return;
+
+    const auto ped = PLAYER::PLAYER_PED_ID();
+    const auto position = ENTITY::GET_ENTITY_COORDS(ped, TRUE);
+
+    int nearest = -1;
+    float nearestDistance = 20.0f;
+    for (int i = 0; i < NUM_ARCADE_LOCATIONS; i++)
+    {
+        const auto& exit = g_ArcadeExitCoords[i].first;
+        const float distance = std::hypot(position.x - exit.x, position.y - exit.y);
+        if (distance < nearestDistance)
+        {
+            nearest = i;
+            nearestDistance = distance;
+        }
+    }
+
+    if (nearest < 0)
+    {
+        ShowNotification("No arcade within 20 metres.");
+        LOGF("F9 pressed at %.4f, %.4f, %.4f, not near an arcade.", position.x, position.y, position.z);
+        return;
+    }
+
+    // Marker heights are ground level, as the existing ones are.
+    const float ground = position.z - ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(ped);
+    g_EntryCoords[nearest].x = position.x;
+    g_EntryCoords[nearest].y = position.y;
+    g_EntryCoords[nearest].z = ground;
+    g_EntryArmed = false;
+
+    char line[256];
+    snprintf(line, sizeof(line), "arcade %d entry %.4f %.4f %.4f player_z %.4f from_exit %.2f", nearest, position.x, position.y, ground, position.z, nearestDistance);
+    std::ofstream("ArcadeSP-markers.txt", std::ios::app) << line << '\n';
+    LOG(line);
+
+    char message[96];
+    snprintf(message, sizeof(message), "Marker for arcade %d of %d moved here.", nearest + 1, NUM_ARCADE_LOCATIONS);
+    ShowNotification(message);
+}
+
 void UpdateBlips()
 {
     if (g_Arcade.State != Arcade::eState::IDLE)
@@ -168,7 +226,7 @@ void UpdateMarkers()
         HUD::GET_HUD_COLOUR(9, &r, &g, &b, &a);
         a = 100;
 
-        auto& coords = g_ArcadeEntryCoords[i];
+        auto& coords = g_EntryCoords[i];
         GRAPHICS::DRAW_MARKER(1, coords.x, coords.y, coords.z, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.75f, 0.75f, 0.75f, r, g, b, a, FALSE, FALSE, 2, FALSE, NULL, NULL, FALSE);
     }
 }
@@ -178,17 +236,25 @@ void UpdateEntry()
     if (g_Arcade.State != Arcade::eState::IDLE)
         return;
 
+    bool onMarker = false;
     for (int i = 0; i < NUM_ARCADE_LOCATIONS; i++)
     {
-        auto& coords = g_ArcadeEntryCoords[i];
+        auto& coords = g_EntryCoords[i];
         if (ENTITY::IS_ENTITY_AT_COORD(PLAYER::PLAYER_PED_ID(), coords.x, coords.y, coords.z, 1.0f, 1.0f, 1.0f, FALSE, TRUE, 0))
         {
-            g_Arcade.Location = i;
-            g_Arcade.State = Arcade::eState::FADE_OUT;
-            LOG("Player is in angled area, fading out.");
+            onMarker = true;
+            if (g_EntryArmed)
+            {
+                g_Arcade.Location = i;
+                g_Arcade.State = Arcade::eState::FADE_OUT;
+                LOG("Player is in angled area, fading out.");
+            }
             break;
         }
     }
+
+    if (!onMarker)
+        g_EntryArmed = true;
 }
 
 void FadeOut()
@@ -405,6 +471,7 @@ void Cleanup(bool force)
         CAM::DO_SCREEN_FADE_IN(1000);
     }
 
+    g_EntryArmed = false; // the exit spot may be on the marker
     g_Arcade.Location = -1;
     g_Arcade.State = Arcade::eState::IDLE;
     g_Arcade.Thread = nullptr;
@@ -421,6 +488,7 @@ void Run()
     switch (g_Arcade.State)
     {
     case Arcade::eState::IDLE:
+        UpdateMarkerPlacement();
         UpdateBlips();
         UpdateMarkers();
         UpdateEntry();
@@ -560,6 +628,8 @@ void ScriptMain()
         g_IsEnhanced = true;
 
     LOGF("Game type is %s. Game version is %d.", g_IsEnhanced ? "Enhanced" : "Legacy", static_cast<int>(g_GameVersion));
+
+    LOG("Marker placement build: F9 moves the nearest arcade's entry marker.");
 
     if (!Init())
         return;
