@@ -7,7 +7,7 @@
 rage::scrThreadState (*g_RunScriptThread)(rage::scrValue* stack, rage::scrValue** globals, rage::scrProgram* program, rage::scrThreadContext* context) = nullptr;
 rage::scrValue** g_ScriptGlobals = nullptr;
 
-void ScriptFunction::CallImpl(rage::scrThread* thread, rage::scrProgram* program, uint32_t pc, const std::vector<uint64_t>& args, void* returnValue, uint32_t returnSize)
+bool ScriptFunction::CallImpl(rage::scrThread* thread, rage::scrProgram* program, uint32_t pc, const std::vector<uint64_t>& args, void* returnValue, uint32_t returnSize, uint32_t timeoutMs)
 {
     static bool init = [] {
         if (g_IsEnhanced)
@@ -31,10 +31,10 @@ void ScriptFunction::CallImpl(rage::scrThread* thread, rage::scrProgram* program
     }();
 
     if (!g_RunScriptThread || !g_ScriptGlobals)
-        return;
+        return false;
 
     if (!thread || !program || !pc)
-        return;
+        return false;
 
     auto& curThread = rage::scrThread::GetCurrentThread(); // don't use a copy here
     auto ogThread = curThread;
@@ -57,8 +57,20 @@ void ScriptFunction::CallImpl(rage::scrThread* thread, rage::scrProgram* program
     *ctx->ProgramCounter() = pc;
     *ctx->State() = rage::scrThreadState::RUNNING;
 
+    bool completed = true;
+    const auto startTime = GetTickCount64();
     while (g_RunScriptThread(stack, g_ScriptGlobals, program, ctx) == rage::scrThreadState::IDLE)
+    {
+        // A yielding function can wait forever on something that never happens in SP
+        // (e.g. am_mp_arcade's cleanup), so callers can choose to give up after a while.
+        if (timeoutMs && GetTickCount64() - startTime >= timeoutMs)
+        {
+            completed = false;
+            break;
+        }
+
         WAIT(static_cast<DWORD>(*ctx->WaitTimer() * 1000.0f)); // for yielding functions (e.g., calling WAIT)
+    }
 
     curThread = ogThread;
     rage::scrThread::SetCurrentThreadActive(ogThread != nullptr);
@@ -73,6 +85,8 @@ void ScriptFunction::CallImpl(rage::scrThread* thread, rage::scrProgram* program
     if (*thread->Context()->State() != ogState && *thread->Context()->State() != rage::scrThreadState::KILLED)
         *thread->Context()->State() = ogState;
 
-    if (returnValue)
+    if (returnValue && completed)
         std::memcpy(returnValue, stack + topStack, returnSize);
+
+    return completed;
 }

@@ -35,9 +35,14 @@ struct Arcade
         ScriptFunction::Call(Thread, Program, g_ScriptData.Func.AmMpArcade.Init, args);
     }
 
-    void Cleanup()
+    bool Cleanup(uint32_t timeoutMs)
     {
-        ScriptFunction::Call(Thread, Program, g_ScriptData.Func.AmMpArcade.Cleanup);
+        return ScriptFunction::CallWithTimeout(Thread, Program, g_ScriptData.Func.AmMpArcade.Cleanup, timeoutMs);
+    }
+
+    bool IsThreadAlive()
+    {
+        return Thread && rage::scrThread::GetThread("am_mp_arcade"_J) == Thread;
     }
 
     template <size_t... I>
@@ -191,6 +196,42 @@ void UpdateEntry()
     }
 }
 
+constexpr uint32_t FADE_TIMEOUT_MS = 5000;
+constexpr uint32_t LAUNCH_TIMEOUT_MS = 15000;
+constexpr uint32_t CLEANUP_TIMEOUT_MS = 10000;
+
+// Waits for the screen to fade out, but never forever: another script (or mod) fading the
+// screen back in would otherwise leave us stuck behind a black screen.
+bool WaitForFadeOut()
+{
+    const auto startTime = GetTickCount64();
+    while (!CAM::IS_SCREEN_FADED_OUT())
+    {
+        if (GetTickCount64() - startTime >= FADE_TIMEOUT_MS)
+            return false;
+        WAIT(0);
+    }
+    return true;
+}
+
+// Gives the player back control and fades in after a failed launch.
+void AbortLaunch(const char* reason)
+{
+    LOGF("Launch aborted: %s", reason);
+
+    if (g_Arcade.IsThreadAlive())
+        g_Arcade.Thread->Kill();
+
+    PLAYER::SET_PLAYER_CONTROL(PLAYER::PLAYER_ID(), TRUE, 0);
+    ENTITY::FREEZE_ENTITY_POSITION(PLAYER::PLAYER_PED_ID(), FALSE);
+    CAM::DO_SCREEN_FADE_IN(1000);
+
+    g_Arcade.Location = -1;
+    g_Arcade.State = Arcade::eState::IDLE;
+    g_Arcade.Thread = nullptr;
+    g_Arcade.Program = nullptr;
+}
+
 void FadeOut()
 {
     if (g_Arcade.State != Arcade::eState::FADE_OUT)
@@ -200,8 +241,8 @@ void FadeOut()
     ENTITY::FREEZE_ENTITY_POSITION(PLAYER::PLAYER_PED_ID(), TRUE);
 
     CAM::DO_SCREEN_FADE_OUT(1000);
-    while (!CAM::IS_SCREEN_FADED_OUT())
-        WAIT(0);
+    if (!WaitForFadeOut())
+        LOG("Fade out timed out, launching script anyway.");
 
     LOG("Faded out, launching script.");
     g_Arcade.State = Arcade::eState::LAUNCH_SCRIPT;
@@ -212,8 +253,14 @@ void LaunchScript()
     if (g_Arcade.State != Arcade::eState::LAUNCH_SCRIPT)
         return;
 
+    const auto requestTime = GetTickCount64();
     while (!SCRIPT::HAS_SCRIPT_WITH_NAME_HASH_LOADED("am_mp_arcade"_J))
     {
+        if (GetTickCount64() - requestTime >= LAUNCH_TIMEOUT_MS)
+        {
+            AbortLaunch("am_mp_arcade did not load.");
+            return;
+        }
         SCRIPT::REQUEST_SCRIPT_WITH_NAME_HASH("am_mp_arcade"_J);
         WAIT(0);
     }
@@ -229,7 +276,20 @@ void LaunchScript()
     SCRIPT::SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED("am_mp_arcade"_J);
 
     g_Arcade.Thread = rage::scrThread::GetThread("am_mp_arcade"_J);
+    if (!g_Arcade.Thread)
+    {
+        // START_NEW_SCRIPT fails when no free script stack of the requested size is left
+        // (gameconfig stack sizes), which used to dereference a null thread here.
+        AbortLaunch("am_mp_arcade did not start (no free script stack?).");
+        return;
+    }
+
     g_Arcade.Program = rage::scrProgram::GetProgram(*g_Arcade.Thread->Context()->ProgramHash());
+    if (!g_Arcade.Program)
+    {
+        AbortLaunch("am_mp_arcade program not found.");
+        return;
+    }
     *g_Arcade.Thread->Context()->State() = rage::scrThreadState::PAUSED;
 
     auto stack = g_Arcade.Thread->Stack();
@@ -237,8 +297,16 @@ void LaunchScript()
     g_Arcade.Init(&stack[g_Arcade.Program->m_StaticCount - g_Arcade.Program->m_ArgCount]); // passing script args
     stack[g_ScriptData.Stc.AmMpArcade.ArcData.Index + 4].Int = 1;                          // arcade state loaded (offset for this isn't likely to change)
 
+    const auto acmTime = GetTickCount64();
     while (!g_Arcade.LaunchACM(&stack[g_ScriptData.Stc.AmMpArcade.AcmLaunchData], std::make_index_sequence<87>{})) // function takes a copy of the struct, so we have to pass all the fields
+    {
+        if (GetTickCount64() - acmTime >= LAUNCH_TIMEOUT_MS)
+        {
+            AbortLaunch("arcade cabinet manager did not launch.");
+            return;
+        }
         WAIT(0);
+    }
 
     LOG("Script launched, fading in.");
     g_Arcade.State = Arcade::eState::FADE_IN;
@@ -356,15 +424,23 @@ void Cleanup(bool force)
         ENTITY::FREEZE_ENTITY_POSITION(PLAYER::PLAYER_PED_ID(), TRUE);
 
         CAM::DO_SCREEN_FADE_OUT(1000);
-        while (!CAM::IS_SCREEN_FADED_OUT())
-            WAIT(0);
+        if (!WaitForFadeOut())
+            LOG("Fade out timed out, cleaning up anyway.");
     }
 
     *getGlobalPtr(g_ScriptData.Glb.Gpbd.Index + (1 + (0 * g_ScriptData.Glb.Gpbd.Size)) + g_ScriptData.Glb.Gpbd.SimpleInteriorData + g_ScriptData.Glb.Gpbd.CurSimpleInterior) = -1;
     *getGlobalPtr(g_ScriptData.Glb.GpbdFm.Index + (1 + (0 * g_ScriptData.Glb.GpbdFm.Size)) + g_ScriptData.Glb.GpbdFm.PropertyData + g_ScriptData.Glb.GpbdFm.ArcData + 0) = 0;
 
-    g_Arcade.Cleanup(); // this will make other scripts started by am_mp_arcade terminate as well
-    g_Arcade.Thread->Kill();
+    if (g_Arcade.IsThreadAlive())
+    {
+        // This will make other scripts started by am_mp_arcade terminate as well.
+        // In SP it can keep yielding forever (infinite black screen when leaving), so give up after a while.
+        if (!g_Arcade.Cleanup(CLEANUP_TIMEOUT_MS))
+            LOG("am_mp_arcade cleanup timed out, killing the script.");
+
+        if (g_Arcade.IsThreadAlive())
+            g_Arcade.Thread->Kill();
+    }
 
     if (!force)
     {
@@ -412,6 +488,13 @@ void Run()
         FadeIn();
         break;
     case Arcade::eState::READY:
+        if (!g_Arcade.IsThreadAlive())
+        {
+            // am_mp_arcade terminated on its own; calling into it would use a dead thread.
+            LOG("am_mp_arcade is no longer running, cleaning up.");
+            g_Arcade.State = Arcade::eState::FORCE_CLEANUP;
+            break;
+        }
         UpdateArcade();
         UpdatePlayerVisibility();
         UpdateExit();

@@ -15,7 +15,7 @@ private:
         *reinterpret_cast<std::remove_cv_t<std::remove_reference_t<Arg>>*>(reinterpret_cast<uint64_t*>(stack) + (stackPtr++)) = std::forward<Arg>(value);
     }
 
-    static void CallImpl(rage::scrThread* thread, rage::scrProgram* program, uint32_t pc, const std::vector<uint64_t>& args, void* returnValue = 0, uint32_t returnSize = 0);
+    static bool CallImpl(rage::scrThread* thread, rage::scrProgram* program, uint32_t pc, const std::vector<uint64_t>& args, void* returnValue = 0, uint32_t returnSize = 0, uint32_t timeoutMs = 0);
 
 public:
     template <typename Ret = void, typename... Args>
@@ -34,5 +34,12 @@ public:
         {
             CallImpl(thread, program, pc, params);
         }
+    }
+
+    // Calls a function that takes no arguments and returns nothing, giving up if it is still
+    // yielding after timeoutMs. Returns false if it timed out (or could not be called).
+    static bool CallWithTimeout(rage::scrThread* thread, rage::scrProgram* program, uint32_t pc, uint32_t timeoutMs)
+    {
+        return CallImpl(thread, program, pc, {}, nullptr, 0, timeoutMs);
     }
 };
