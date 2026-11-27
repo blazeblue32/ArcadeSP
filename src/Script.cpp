@@ -410,179 +410,27 @@ void LogArcadeStatus()
     }
 }
 
-// Debug logging for Madam Nazar: returns which of her clips are playing on an object. If positions
-// is given, it also receives how far through each of those clips is (0 to 1).
-std::string NazarClips(Object object, std::string* positions = nullptr)
+// While Madam Nazar talks, her script plays a mouth animation (prop_mouth_loop) over her body
+// animation. Here that wrecks her arms and mouth, with or without the additive flag, so play the body
+// animation on its own instead. The script's outro then takes over as usual.
+void FixNazarTalking()
 {
-    constexpr std::pair<const char*, const char*> dicts[] = {{"male", "ANIM_HEIST@ARCADE@FORTUNE@MALE@"}, {"female", "ANIM_HEIST@ARCADE@FORTUNE@FEMALE@"}};
-    constexpr const char* clips[] = {"prop_body_loop_intro", "prop_body_loop", "prop_mouth_loop", "prop_body_loop_outro"};
-
-    std::string playing;
-    for (const auto& [label, dict] : dicts)
-    {
-        for (auto clip : clips)
-        {
-            if (!ENTITY::IS_ENTITY_PLAYING_ANIM(object, dict, clip, 3))
-                continue;
-
-            const std::string name = std::string(label) + "/" + clip;
-            playing += name + " ";
-
-            if (positions)
-            {
-                char buffer[96];
-                snprintf(buffer, sizeof(buffer), "%s@%.3f ", name.c_str(), ENTITY::GET_ENTITY_ANIM_CURRENT_TIME(object, dict, clip));
-                *positions += buffer;
-            }
-        }
-    }
-
-    return playing;
-}
-
-// Test for Madam Nazar's talking animation: F9 cycles through ways of playing it, to find what
-// breaks her. Test 1 leaves the game alone.
-constexpr const char* NAZAR_TESTS[] = {
-    "Nazar test 1: the game's own animation",
-    "Nazar test 2: same animation, restarted by the mod",
-    "Nazar test 3: body only, no mouth",
-    "Nazar test 4: body and mouth, mouth not additive",
-    "Nazar test 5: body only, played like her intro",
-};
-
-// One layer of TASK::PLAY_ENTITY_SCRIPTED_ANIM, with the defaults her script uses. A null clip
-// leaves the layer empty.
-std::array<rage::scrValue, 22> MakeScriptedAnim(const char* dict, const char* clip, int flags)
-{
-    std::array<rage::scrValue, 22> data;
-    for (auto& field : data)
-        field.Any = 0;
-
-    for (int i : {4, 5, 9, 10, 14, 15})
-        data[i].Float = 1.0f; // rates and weights
-    data[17].Float = 0.125f;  // blend in
-    data[18].Float = 0.125f;  // blend out
-    data[19].Int = -1;        // play time
-
-    if (clip)
-    {
-        data[0].Int = 1;
-        data[1].String = dict;
-        data[2].String = clip;
-        data[20].Int = flags;
-    }
-
-    return data;
-}
-
-void PlayNazarTest(Object object, const char* dict, int test)
-{
-    // Clear what is playing, as her script does before the outro.
-    TASK::STOP_ANIM_PLAYBACK(object, 1, TRUE);
-    TASK::STOP_ANIM_PLAYBACK(object, 0, TRUE);
-    ENTITY::STOP_ENTITY_ANIM(object, "prop_body_loop", dict, -8.0f);
-
-    if (test == 4)
-    {
-        ENTITY::PLAY_ENTITY_ANIM(object, "prop_body_loop", dict, 8.0f, TRUE, FALSE, FALSE, 0.0f, 0);
+    const auto coords = ENTITY::GET_ENTITY_COORDS(PLAYER::PLAYER_PED_ID(), TRUE);
+    const Object nazar = OBJECT::GET_CLOSEST_OBJECT_OF_TYPE(coords.x, coords.y, coords.z, 100.0f, "ch_prop_arcade_fortune_01a"_J, FALSE, FALSE, FALSE);
+    if (!ENTITY::DOES_ENTITY_EXIST(nazar))
         return;
-    }
 
-    // Her script uses flags 1 (looped) for the body and 289 (looped, secondary, additive) for the mouth.
-    auto body = MakeScriptedAnim(dict, "prop_body_loop", 1);
-    auto mouth = MakeScriptedAnim(dict, test == 2 ? nullptr : "prop_mouth_loop", test == 3 ? 33 : 289);
-    auto high = MakeScriptedAnim(nullptr, nullptr, 0);
-    TASK::PLAY_ENTITY_SCRIPTED_ANIM(object, reinterpret_cast<int*>(body.data()), reinterpret_cast<int*>(mouth.data()), reinterpret_cast<int*>(high.data()), 0.125f, 0.125f);
-}
-
-void ShowNotification(const char* text)
-{
-    HUD::BEGIN_TEXT_COMMAND_THEFEED_POST("STRING");
-    HUD::ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME(text);
-    HUD::END_TEXT_COMMAND_THEFEED_POST_TICKER(FALSE, FALSE);
-}
-
-// Runs the test above, and logs which of her clips are playing: changes, plus clip positions twice
-// a second while she animates.
-void UpdateNazarTest()
-{
-    static std::map<Object, std::string> objects; // handle, clips playing last time
-    static uint64_t lastScan = 0;
-    static uint64_t lastPositions = 0;
-    static uint64_t lastTalking = 0;
-    static int test = 0;
-
-    const auto now = GetTickCount64();
-
-    const bool changed = IsKeyJustUp(VK_F9);
-    if (changed)
+    for (auto dict : {"ANIM_HEIST@ARCADE@FORTUNE@MALE@", "ANIM_HEIST@ARCADE@FORTUNE@FEMALE@"})
     {
-        test = (test + 1) % static_cast<int>(std::size(NAZAR_TESTS));
-        ShowNotification(NAZAR_TESTS[test]);
-        LOGF("F9 pressed. %s.", NAZAR_TESTS[test]);
-    }
-
-    // Find her by the cabinet's model.
-    if (now - lastScan >= 500)
-    {
-        lastScan = now;
-
-        int all[1024];
-        const int count = worldGetAllObjects(all, 1024);
-        for (int i = 0; i < count; i++)
-        {
-            if (!objects.contains(all[i]) && ENTITY::GET_ENTITY_MODEL(all[i]) == "ch_prop_arcade_fortune_01a"_J)
-            {
-                LOGF("Found cabinet object %d.", all[i]);
-                objects[all[i]] = "";
-            }
-        }
-    }
-
-    const bool logPositions = now - lastPositions >= 500;
-    if (logPositions)
-        lastPositions = now;
-
-    for (auto it = objects.begin(); it != objects.end();)
-    {
-        auto& [object, lastPlaying] = *it;
-        if (!ENTITY::DOES_ENTITY_EXIST(object))
-        {
-            LOGF("Object %d is gone.", object);
-            it = objects.erase(it);
+        if (!ENTITY::IS_ENTITY_PLAYING_ANIM(nazar, dict, "prop_mouth_loop", 3))
             continue;
-        }
 
-        std::string positions;
-        const auto playing = NazarClips(object, &positions);
-        if (playing != lastPlaying || (logPositions && !playing.empty()))
-        {
-            LOGF("Object %d %s: %s", object, playing != lastPlaying ? "now playing" : "position", playing.empty() ? "none of her clips" : positions.c_str());
-            lastPlaying = playing;
-        }
-
-        // She is talking while the body loop plays.
-        const char* dict = nullptr;
-        for (auto candidate : {"ANIM_HEIST@ARCADE@FORTUNE@MALE@", "ANIM_HEIST@ARCADE@FORTUNE@FEMALE@"})
-        {
-            if (ENTITY::IS_ENTITY_PLAYING_ANIM(object, candidate, "prop_body_loop", 3))
-                dict = candidate;
-        }
-
-        if (dict)
-        {
-            const bool started = now - lastTalking > 2000;
-            lastTalking = now;
-
-            // Apply when she starts talking, or straight away if the test is changed meanwhile.
-            if (test != 0 && (started || changed))
-            {
-                PlayNazarTest(object, dict, test);
-                LOGF("Applied to object %d. %s.", object, NAZAR_TESTS[test]);
-            }
-        }
-
-        ++it;
+        TASK::STOP_ANIM_PLAYBACK(nazar, 1, TRUE);
+        TASK::STOP_ANIM_PLAYBACK(nazar, 0, TRUE);
+        ENTITY::STOP_ENTITY_ANIM(nazar, "prop_body_loop", dict, -8.0f);
+        ENTITY::PLAY_ENTITY_ANIM(nazar, "prop_body_loop", dict, 8.0f, TRUE, FALSE, FALSE, 0.0f, 0);
+        LOGF("Playing Madam Nazar's body animation without the mouth layer (%s).", dict);
+        return;
     }
 }
 
@@ -733,8 +581,8 @@ void Run()
             break;
         }
         LogArcadeStatus();
-        UpdateNazarTest();
         UpdateArcade();
+        FixNazarTalking();
         UpdatePlayerVisibility();
         UpdateExit();
         UpdateBoundsCheck();
@@ -859,7 +707,7 @@ void ScriptMain()
 
     LOGF("Game type is %s. Game version is %d.", g_IsEnhanced ? "Enhanced" : "Legacy", static_cast<int>(g_GameVersion));
 
-    LOG("Debug build: exit hang fix, Madam Nazar tests (F9).");
+    LOG("Debug build: exit hang fix, Madam Nazar talking fix.");
 
     if (!Init())
         return;
