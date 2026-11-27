@@ -410,6 +410,131 @@ void LogArcadeStatus()
     }
 }
 
+// Debug logging for Madam Nazar: returns which of her clips are playing on an object. If positions
+// is given, it also receives how far through each of those clips is (0 to 1).
+std::string NazarClips(Object object, std::string* positions = nullptr)
+{
+    constexpr std::pair<const char*, const char*> dicts[] = {{"male", "ANIM_HEIST@ARCADE@FORTUNE@MALE@"}, {"female", "ANIM_HEIST@ARCADE@FORTUNE@FEMALE@"}};
+    constexpr const char* clips[] = {"prop_body_loop_intro", "prop_body_loop", "prop_mouth_loop", "prop_body_loop_outro"};
+
+    std::string playing;
+    for (const auto& [label, dict] : dicts)
+    {
+        for (auto clip : clips)
+        {
+            if (!ENTITY::IS_ENTITY_PLAYING_ANIM(object, dict, clip, 3))
+                continue;
+
+            const std::string name = std::string(label) + "/" + clip;
+            playing += name + " ";
+
+            if (positions)
+            {
+                char buffer[96];
+                snprintf(buffer, sizeof(buffer), "%s@%.3f ", name.c_str(), ENTITY::GET_ENTITY_ANIM_CURRENT_TIME(object, dict, clip));
+                *positions += buffer;
+            }
+        }
+    }
+
+    return playing;
+}
+
+// Debug logging for Madam Nazar's animations: the objects involved, the clips playing on them and
+// what her script is doing. Logs changes, plus clip positions twice a second while she animates.
+void LogNazar()
+{
+    constexpr int FORTUNE_STATE = 177; // Local_177 in the decompiled script, may differ between builds
+    constexpr int FORTUNE_STATE_SIZE = 117;
+
+    static std::map<Object, std::string> objects; // handle, clips playing last time
+    static std::string lastScript;
+    static uint64_t lastScan = 0;
+    static uint64_t lastPositions = 0;
+
+    const auto now = GetTickCount64();
+
+    // Starts following an object, describing it the first time.
+    auto follow = [](Object object, const char* reason) {
+        if (objects.contains(object))
+            return;
+
+        ScrHandle ownerThread = 0;
+        const char* owner = ENTITY::GET_ENTITY_SCRIPT(object, &ownerThread);
+        const auto coords = ENTITY::GET_ENTITY_COORDS(object, FALSE);
+        LOGF("Found object %d (%s), model 0x%08X, at %.2f, %.2f, %.2f, heading %.1f, visible %d, mission entity %d, script %s.", object, reason, ENTITY::GET_ENTITY_MODEL(object),
+            coords.x, coords.y, coords.z, ENTITY::GET_ENTITY_HEADING(object), ENTITY::IS_ENTITY_VISIBLE(object), ENTITY::IS_ENTITY_A_MISSION_ENTITY(object), owner ? owner : "none");
+        objects[object] = "";
+    };
+
+    // Find her by the cabinet's model, to also catch duplicates.
+    if (now - lastScan >= 500)
+    {
+        lastScan = now;
+
+        int all[1024];
+        const int count = worldGetAllObjects(all, 1024);
+        for (int i = 0; i < count; i++)
+        {
+            if (ENTITY::GET_ENTITY_MODEL(all[i]) == "ch_prop_arcade_fortune_01a"_J)
+                follow(all[i], "cabinet model");
+        }
+    }
+
+    const bool logPositions = now - lastPositions >= 500;
+    if (logPositions)
+        lastPositions = now;
+
+    for (auto it = objects.begin(); it != objects.end();)
+    {
+        auto& [object, lastPlaying] = *it;
+        if (!ENTITY::DOES_ENTITY_EXIST(object))
+        {
+            LOGF("Object %d is gone.", object);
+            it = objects.erase(it);
+            continue;
+        }
+
+        std::string positions;
+        const auto playing = NazarClips(object, &positions);
+        if (playing != lastPlaying || (logPositions && !playing.empty()))
+        {
+            LOGF("Object %d %s: %s", object, playing != lastPlaying ? "now playing" : "position", playing.empty() ? "none of her clips" : positions.c_str());
+            lastPlaying = playing;
+        }
+        ++it;
+    }
+
+    // Her script's own view.
+    constexpr uint32_t scriptHash = "am_mp_arcade_fortune_teller"_J;
+    const int threads = SCRIPT::GET_NUMBER_OF_THREADS_RUNNING_THE_SCRIPT_WITH_THIS_HASH(scriptHash);
+
+    char script[256];
+    snprintf(script, sizeof(script), "threads %d, player model 0x%08X", threads, ENTITY::GET_ENTITY_MODEL(PLAYER::PLAYER_PED_ID()));
+
+    if (auto thread = rage::scrThread::GetThread(scriptHash))
+    {
+        auto program = rage::scrProgram::GetProgram(*thread->Context()->ProgramHash());
+        auto stack = thread->Stack();
+        if (program && stack && program->m_StaticCount >= FORTUNE_STATE + FORTUNE_STATE_SIZE)
+        {
+            const auto state = &stack[FORTUNE_STATE];
+            const auto length = strlen(script);
+            snprintf(script + length, sizeof(script) - length, ", entity %d, female %d, mode %d, player step %d, nazar step %d", state[64].Int, state[10].Int, state[65].Int, state[115].Int, state[116].Int);
+
+            // The object the script animates, whatever its model.
+            if (ENTITY::DOES_ENTITY_EXIST(state[64].Int))
+                follow(state[64].Int, "used by her script");
+        }
+    }
+
+    if (lastScript != script)
+    {
+        LOGF("Script: %s.", script);
+        lastScript = script;
+    }
+}
+
 void UpdateExit()
 {
     if (g_Arcade.State != Arcade::eState::READY)
@@ -557,6 +682,7 @@ void Run()
             break;
         }
         LogArcadeStatus();
+        LogNazar();
         UpdateArcade();
         UpdatePlayerVisibility();
         UpdateExit();
@@ -682,7 +808,7 @@ void ScriptMain()
 
     LOGF("Game type is %s. Game version is %d.", g_IsEnhanced ? "Enhanced" : "Legacy", static_cast<int>(g_GameVersion));
 
-    LOG("Debug build: exit hang fix (current thread lookup).");
+    LOG("Debug build: exit hang fix, Madam Nazar logging.");
 
     if (!Init())
         return;
