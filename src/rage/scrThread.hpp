@@ -74,6 +74,10 @@ namespace rage
         static void SetCurrentThreadActive(bool active);
         static scrThread* GetThread(uint32_t hash);
 
+        // Locates the current script thread slot. Must be called from a script thread, and succeed,
+        // before GetCurrentThread or SetCurrentThreadActive are used.
+        static bool FindCurrentThreadSlot(uint32_t currentThreadId);
+
     private:
         struct scrThread_GEN8
         {

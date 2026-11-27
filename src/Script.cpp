@@ -507,6 +507,12 @@ bool Init()
         return false;
     }
 
+    if (!rage::scrThread::FindCurrentThreadSlot(SCRIPT::GET_ID_OF_THIS_THREAD()))
+    {
+        LOG("Failed to find the current script thread.");
+        return false;
+    }
+
     if (!LoadArcadeMap())
     {
         LOG("Failed to arcade map parts.");
