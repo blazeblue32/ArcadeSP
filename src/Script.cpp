@@ -541,6 +541,13 @@ bool LoadArcadeMap()
     return true;
 }
 
+void HideDoorProps()
+{
+    const auto& door = g_ArcadeEntryCoords[3];
+    for (auto model : g_WestVinewoodDoorProps)
+        ENTITY::CREATE_MODEL_HIDE(door.x, door.y, door.z, 3.0f, model, TRUE);
+}
+
 bool Init()
 {
     if (!InitHooks())
@@ -566,6 +573,8 @@ bool Init()
         LOG("Failed to arcade map parts.");
         return false;
     }
+
+    HideDoorProps();
 
     LOG("Script initialized successfully.");
     return true;

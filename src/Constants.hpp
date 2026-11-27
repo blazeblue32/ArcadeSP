@@ -47,6 +47,16 @@ constexpr Vector3 g_ArcadeEntryCoords[] = {
     {759.0959f, -816.0111f, 25.2974f}
 };
 
+// Loose map props in front of the West Vinewood door (location 3), hidden to clear the entrance.
+constexpr uint32_t g_WestVinewoodDoorProps[] = {
+    "prop_dumpster_01a"_J,
+    "prop_bin_12a"_J,
+    "prop_cratepile_03a"_J,
+    "prop_crate_02a"_J,
+    "prop_rub_binbag_03b"_J,
+    "prop_rub_litter_03c"_J
+};
+
 constexpr std::pair<Vector3, float> g_ArcadeExitCoords[] = {
     {
         {-248.1222f, 6212.625f, 30.944f},
