@@ -6,6 +6,7 @@
 #include "Memory.hpp"
 #include "ScriptData.hpp"
 #include "ScriptFunction.hpp"
+#include "StreetMachines.hpp"
 #include "rage/scrProgram.hpp"
 #include "rage/scrThread.hpp"
 #include "rage/scrValue.hpp"
@@ -441,6 +442,7 @@ void Run()
 {
     SpoofGlobals();
     ProcessScriptEvents();
+    UpdateStreetMachines(g_Arcade.State == Arcade::eState::IDLE);
 
     switch (g_Arcade.State)
     {

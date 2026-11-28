@@ -16,6 +16,7 @@
     <ClInclude Include="src\Script.hpp" />
     <ClInclude Include="src\ScriptData.hpp" />
     <ClInclude Include="src\ScriptFunction.hpp" />
+    <ClInclude Include="src\StreetMachines.hpp" />
     <ClInclude Include="src\rage\atArray.hpp">
       <Filter>rage</Filter>
     </ClInclude>
@@ -48,6 +49,7 @@
     <ClCompile Include="src\Script.cpp" />
     <ClCompile Include="src\ScriptData.cpp" />
     <ClCompile Include="src\ScriptFunction.cpp" />
+    <ClCompile Include="src\StreetMachines.cpp" />
     <ClCompile Include="src\rage\scrNativeRegistration.cpp">
       <Filter>rage</Filter>
     </ClCompile>
