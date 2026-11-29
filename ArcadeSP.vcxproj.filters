@@ -6,6 +6,8 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="src\CabinetConfig.hpp" />
+    <ClInclude Include="src\CabinetPlacement.hpp" />
     <ClInclude Include="src\Common.hpp" />
     <ClInclude Include="src\Constants.hpp" />
     <ClInclude Include="src\Events.hpp" />
@@ -40,6 +42,8 @@
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="src\CabinetConfig.cpp" />
+    <ClCompile Include="src\CabinetPlacement.cpp" />
     <ClCompile Include="src\Common.cpp" />
     <ClCompile Include="src\Events.cpp" />
     <ClCompile Include="src\Hooks.cpp" />

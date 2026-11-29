@@ -1,11 +1,14 @@
-// Replaces the decorative arcade machines out in the world with working cabinets.
+// Working arcade cabinets out in the world, as listed in ArcadeSP-cabinets.ini.
 //
 // The cabinets are run by the game's own arcade cabinet manager, am_mp_arc_cab_manager, which ArcadeSP
-// also uses inside the arcades. It is started near a group of machines with one cabinet per machine.
+// also uses inside the arcades. It is started near a group of listed cabinets with one slot for each.
 // The manager only knows machine positions inside properties, so while it runs out here its position
 // lookup is replaced, in memory, with one that reads the positions this file writes into its variables.
 
 #include "StreetMachines.hpp"
+#include "CabinetConfig.hpp"
+#include "CabinetPlacement.hpp"
+#include "Keyboard.hpp"
 #include "ScriptData.hpp"
 #include "rage/scrProgram.hpp"
 #include "rage/scrThread.hpp"
@@ -13,51 +16,11 @@
 #include <natives.h>
 #include <algorithm>
 #include <cstring>
+#include <format>
+#include <set>
 
 namespace
 {
-    struct Game
-    {
-        int Type; // the manager's number for it
-        uint32_t Cabinet;
-        uint32_t Script;
-        const char* Name;
-    };
-
-    constexpr Game QUB3D = {15, "sum_prop_arcade_qub3d_01a"_J, "puzzle"_J, "QUB3D"};
-    constexpr Game SPACE_MONKEY = {0, "ch_prop_arcade_space_01a"_J, "ggsm_arcade"_J, "Space Monkey 3"};
-    constexpr Game WIZARDS_RUIN = {2, "ch_prop_arcade_wizard_01a"_J, "wizard_arcade"_J, "The Wizard's Ruin"};
-    constexpr Game INVADE_AND_PERSUADE = {9, "ch_prop_arcade_invade_01a"_J, "scroll_arcade_cabinet"_J, "Invade and Persuade II"};
-    constexpr Game DEFENDER_OF_THE_FAITH = {6, "ch_prop_arcade_degenatron_01a"_J, "degenatron_games"_J, "Defender of the Faith"};
-    constexpr Game MONKEYS_PARADISE = {7, "ch_prop_arcade_monkey_01a"_J, "degenatron_games"_J, "Monkey's Paradise"};
-    constexpr Game PENETRATOR = {8, "ch_prop_arcade_penetrator_01a"_J, "degenatron_games"_J, "Penetrator"};
-
-    constexpr uint32_t DUMMY_1 = "prop_arcade_01"_J;
-    constexpr uint32_t DUMMY_2 = "prop_arcade_02"_J;
-
-    // A decorative machine in the map, and the game its replacement always runs.
-    struct Machine
-    {
-        Vector3 Coords; // from the map files
-        float Heading;  // outdoor machines only
-        uint32_t Dummy;
-        bool Indoor; // placed as part of an interior, so read from the loaded machine itself
-        const Game* Plays;
-        const char* Place;
-    };
-
-    constexpr Machine MACHINES[] = {
-        {{-1669.289f, -1054.267f, 13.094f}, 230.0f, DUMMY_1, false, &QUB3D, "Del Perro Pier 1"},
-        {{-1667.477f, -1051.118f, 12.158f}, 50.0f, DUMMY_2, false, &SPACE_MONKEY, "Del Perro Pier 2"},
-        {{-1687.841f, -1074.077f, 13.094f}, 230.0f, DUMMY_1, false, &WIZARDS_RUIN, "Del Perro Pier 3"},
-        {{-1646.172f, -1078.022f, 13.094f}, 50.0f, DUMMY_1, false, &INVADE_AND_PERSUADE, "Del Perro Pier 4"},
-        {{-2194.468f, 4288.353f, 49.105f}, 240.0f, DUMMY_1, false, &DEFENDER_OF_THE_FAITH, "North coast"},
-        {{-571.272f, 287.640f, 79.112f}, 0.0f, DUMMY_1, true, &MONKEYS_PARADISE, "Tequi-la-la"},
-        {{-1072.582f, -242.933f, 43.958f}, 0.0f, DUMMY_1, true, &PENETRATOR, "Lifeinvader 1"},
-        {{-1073.395f, -242.510f, 43.958f}, 0.0f, DUMMY_1, true, &QUB3D, "Lifeinvader 2"}
-    };
-    constexpr int NUM_MACHINES = static_cast<int>(std::size(MACHINES));
-
     constexpr uint32_t CAB_MANAGER = "am_mp_arc_cab_manager"_J;
     constexpr int CAB_MANAGER_STACK_SIZE = 8344;
 
@@ -68,6 +31,11 @@ namespace
     constexpr int ARG_TYPES = 44;
     constexpr int ARG_PROPERTY_TYPE = 86;
     constexpr int NUM_SLOTS = 41;
+
+    // Bits of the manager's shared flags.
+    constexpr uint64_t ACM_QUIT = 1 << 0;
+    constexpr uint64_t ACM_HIDE_PLAYER = 1 << 1;
+    constexpr uint64_t ACM_REFRESH = 1 << 3; // re-reads each slot's game from the online save data
 
     // The manager's static variables on Legacy 1.0.3889.0. Checked before anything is written.
     constexpr int STC_CABS = 1336;
@@ -104,29 +72,41 @@ namespace
 
     constexpr float START_DISTANCE = 40.0f;
     constexpr float STOP_DISTANCE = 80.0f;
-    constexpr float GROUP_RADIUS = 100.0f; // machines this close to each other share one manager
-    constexpr float MATCH_RADIUS = 0.45f;  // machines can be under 1 m apart
+    constexpr float GROUP_RADIUS = 100.0f; // cabinets this close to each other share one manager
+    constexpr float MATCH_RADIUS = 0.45f;  // old machines can be under 1 m apart
+    constexpr float AT_CABINET_DISTANCE = 2.5f;
     constexpr int LOAD_TIMEOUT_MS = 10000;
     constexpr int STOP_TIMEOUT_MS = 3000;
     constexpr int SNAPSHOT_MS = 5000;
     constexpr int SEARCH_INTERVAL_MS = 500;
+    constexpr int SETTLE_MS = 1000;       // old machines load one by one, so wait until no more turn up
+    constexpr int LATE_CHECK_MS = 2000;
+    constexpr int RELOAD_DELAY_MS = 600;  // after placing, once the buttons have been let go
+
+    // A listed cabinet that can be shown now.
+    struct Found
+    {
+        int Entry = -1;
+        uint32_t OldModel = 0; // 0 if it replaces nothing
+        Vector3 OldCoords{};
+        Interior InteriorId = 0;
+        Hash Room = 0;
+    };
 
     // One cabinet of the running manager.
     struct Slot
     {
-        const Machine* Info = nullptr;
-        bool Located = false;
-        Vector3 DummyCoords{};
+        Found Where;
         Vector3 CabinetCoords{};
-        float Heading = 0.0f;
-        Interior InteriorId = 0;
-        Hash Room = 0;
         Object Cabinet = 0;
-        bool DummyHidden = false;
+        bool OldHidden = false;
         bool GameRunning = false;
     };
 
-    std::vector<Slot> g_Slots; // the group of machines near the player, in manager slot order
+    CabinetConfig g_Config;
+    bool g_ConfigLoaded = false;
+
+    std::vector<Slot> g_Slots; // the group of cabinets near the player, in manager slot order
 
     struct
     {
@@ -145,10 +125,23 @@ namespace
         uint8_t Original[sizeof(LOOKUP_REPLACEMENT)]{};
     } g_Patch;
 
-    Blip g_MachineBlips[NUM_MACHINES]{};
+    std::vector<Blip> g_Blips;
+    std::vector<int> g_Candidate;  // the group about to be started
+    int g_CandidateSince = 0;
+    Vector3 g_Anchor{};            // the cabinet the running group was gathered around
+    std::set<int> g_LateArrivals;  // cabinets that have already caused a restart on this visit
     bool g_WaitForPlayerToLeave = false; // after a failure, don't retry until the player has left
     bool g_Disabled = false;             // this game build isn't the one the offsets are for
     int g_NextSearchTime = 0;
+    int g_NextLateCheck = 0;
+    int g_ReloadAt = 0;
+    bool g_PlaceKeyDown = false;
+    bool g_ReloadKeyDown = false;
+
+    const CabinetEntry& EntryOf(const Slot& slot)
+    {
+        return g_Config.Cabinets[slot.Where.Entry];
+    }
 
     float Distance(const Vector3& a, const Vector3& b)
     {
@@ -164,7 +157,7 @@ namespace
     {
         float nearest = 100000.0f;
         for (const auto& slot : g_Slots)
-            nearest = std::min(nearest, DistanceFromPlayer(slot.Info->Coords));
+            nearest = std::min(nearest, DistanceFromPlayer(EntryOf(slot).Position));
 
         return nearest;
     }
@@ -179,131 +172,131 @@ namespace
         return PlayerGpbd(g_ScriptData.Glb.Gpbd.SimpleInteriorData + g_ScriptData.Glb.Gpbd.CurSimpleInterior);
     }
 
-    // Temporary: a map marker on every replaced machine, so they can be found for testing.
-    void UpdateMachineBlips()
+    // A map icon on every listed cabinet, coloured by game.
+    void UpdateBlips()
     {
-        for (int i = 0; i < NUM_MACHINES; i++)
+        if (!g_Config.MapIcons)
+            return;
+
+        g_Blips.resize(g_Config.Cabinets.size());
+        for (size_t i = 0; i < g_Config.Cabinets.size(); i++)
         {
-            auto& blip = g_MachineBlips[i];
+            auto& blip = g_Blips[i];
             if (HUD::DOES_BLIP_EXIST(blip))
                 continue;
 
-            const auto& coords = MACHINES[i].Coords;
-            blip = HUD::ADD_BLIP_FOR_COORD(coords.x, coords.y, coords.z);
+            const auto& entry = g_Config.Cabinets[i];
+            blip = HUD::ADD_BLIP_FOR_COORD(entry.Position.x, entry.Position.y, entry.Position.z);
             HUD::SET_BLIP_SPRITE(blip, 1);
-            HUD::SET_BLIP_COLOUR(blip, 2);
+            HUD::SET_BLIP_COLOUR(blip, g_Config.ColourOf(entry.Game));
             HUD::SET_BLIP_SCALE(blip, 0.8f);
             HUD::SET_BLIP_AS_SHORT_RANGE(blip, FALSE);
             HUD::BEGIN_TEXT_COMMAND_SET_BLIP_NAME("STRING");
-            HUD::ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME(MACHINES[i].Plays->Name);
+            HUD::ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME(entry.Game->Name);
             HUD::END_TEXT_COMMAND_SET_BLIP_NAME(blip);
         }
     }
 
-    // Chooses the machine nearest the player and the others around it.
-    void SelectGroup()
+    void RemoveBlips()
     {
-        const Machine* nearest = nullptr;
-        float best = START_DISTANCE;
-        for (const auto& machine : MACHINES)
+        for (auto& blip : g_Blips)
         {
-            const float distance = DistanceFromPlayer(machine.Coords);
-            if (distance < best)
-            {
-                nearest = &machine;
-                best = distance;
-            }
+            if (HUD::DOES_BLIP_EXIST(blip))
+                HUD::REMOVE_BLIP(&blip);
         }
 
-        if (!nearest)
-            return;
-
-        for (const auto& machine : MACHINES)
-        {
-            if (Distance(machine.Coords, nearest->Coords) > GROUP_RADIUS)
-                continue;
-
-            Slot slot;
-            slot.Info = &machine;
-            if (!machine.Indoor)
-            {
-                slot.Located = true;
-                slot.DummyCoords = machine.Coords;
-                slot.Heading = machine.Heading;
-            }
-            g_Slots.push_back(slot);
-        }
-
-        LOGF("Near %s: %d machine(s) in this group.", nearest->Place, static_cast<int>(g_Slots.size()));
+        g_Blips.clear();
     }
 
-    // Indoor machines only exist once their interior has loaded.
-    bool LocateIndoorMachines()
+    // Whether a listed cabinet can be shown now. One that replaces a machine needs that machine to be
+    // loaded, which for indoor ones means the interior is.
+    bool TryFind(int index, Found& found)
     {
-        bool all = true;
-        for (auto& slot : g_Slots)
-        {
-            if (slot.Located)
-                continue;
+        const auto& entry = g_Config.Cabinets[index];
+        found = {};
+        found.Entry = index;
 
-            const auto& coords = slot.Info->Coords;
-            const Object dummy = OBJECT::GET_CLOSEST_OBJECT_OF_TYPE(coords.x, coords.y, coords.z, MATCH_RADIUS, slot.Info->Dummy, FALSE, FALSE, FALSE);
-            if (!ENTITY::DOES_ENTITY_EXIST(dummy))
+        if (!entry.Replaces.empty())
+        {
+            const auto& at = entry.ReplacesAt;
+            for (uint32_t model : entry.Replaces)
             {
-                all = false;
-                continue;
+                const Object old = OBJECT::GET_CLOSEST_OBJECT_OF_TYPE(at.x, at.y, at.z, MATCH_RADIUS, model, FALSE, FALSE, FALSE);
+                if (!ENTITY::DOES_ENTITY_EXIST(old))
+                    continue;
+
+                found.OldModel = model;
+                found.OldCoords = ENTITY::GET_ENTITY_COORDS(old, FALSE);
+                found.InteriorId = INTERIOR::GET_INTERIOR_FROM_ENTITY(old);
+                found.Room = INTERIOR::GET_ROOM_KEY_FROM_ENTITY(old);
+                return true;
             }
 
-            slot.Located = true;
-            slot.DummyCoords = ENTITY::GET_ENTITY_COORDS(dummy, FALSE);
-            slot.Heading = ENTITY::GET_ENTITY_HEADING(dummy);
-            slot.InteriorId = INTERIOR::GET_INTERIOR_FROM_ENTITY(dummy);
-            slot.Room = INTERIOR::GET_ROOM_KEY_FROM_ENTITY(dummy);
-            LOGF("%s: found the indoor machine at %.3f, %.3f, %.3f, heading %.1f, interior %d, room 0x%08X.", slot.Info->Place, slot.DummyCoords.x, slot.DummyCoords.y, slot.DummyCoords.z,
-                slot.Heading, slot.InteriorId, slot.Room);
+            return false;
         }
 
-        return all;
-    }
-
-    bool LoadModel(uint32_t model)
-    {
-        const int requested = MISC::GET_GAME_TIMER();
-        while (!STREAMING::HAS_MODEL_LOADED(model))
+        if (entry.Room)
         {
-            if (MISC::GET_GAME_TIMER() - requested >= LOAD_TIMEOUT_MS)
+            const Interior interior = INTERIOR::GET_INTERIOR_AT_COORDS(entry.Position.x, entry.Position.y, entry.Position.z + 0.5f);
+            if (!interior || !INTERIOR::IS_INTERIOR_READY(interior))
                 return false;
 
-            STREAMING::REQUEST_MODEL(model);
-            WAIT(0);
+            found.InteriorId = interior;
+            found.Room = entry.Room;
         }
 
         return true;
     }
 
-    // The two models may not have their origin at the same height, so line up their bases.
-    bool PositionCabinets()
+    // The cabinets that can be shown around the one nearest the player.
+    std::vector<Found> FindGroup()
     {
-        for (auto& slot : g_Slots)
+        std::vector<std::pair<float, int>> nearby;
+        for (int i = 0; i < static_cast<int>(g_Config.Cabinets.size()); i++)
         {
-            const uint32_t dummy = slot.Info->Dummy;
-            const uint32_t cabinet = slot.Info->Plays->Cabinet;
-            if (!LoadModel(dummy) || !LoadModel(cabinet))
-            {
-                LOGF("%s: a model did not load.", slot.Info->Place);
-                return false;
-            }
-
-            Vector3 dummyMin{}, dummyMax{}, cabinetMin{}, cabinetMax{};
-            MISC::GET_MODEL_DIMENSIONS(dummy, &dummyMin, &dummyMax);
-            MISC::GET_MODEL_DIMENSIONS(cabinet, &cabinetMin, &cabinetMax);
-            slot.CabinetCoords = slot.DummyCoords;
-            slot.CabinetCoords.z += dummyMin.z - cabinetMin.z;
-            STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED(dummy);
-            STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED(cabinet);
+            const float distance = DistanceFromPlayer(g_Config.Cabinets[i].Position);
+            if (distance < START_DISTANCE)
+                nearby.push_back({distance, i});
         }
 
-        return true;
+        std::sort(nearby.begin(), nearby.end());
+
+        Found anchor;
+        const auto first = std::find_if(nearby.begin(), nearby.end(), [&](const auto& candidate) { return TryFind(candidate.second, anchor); });
+        if (first == nearby.end())
+            return {};
+
+        g_Anchor = g_Config.Cabinets[first->second].Position;
+
+        // In file order, which decides the colours of Street Crimes cabinets.
+        std::vector<Found> group;
+        for (int i = 0; i < static_cast<int>(g_Config.Cabinets.size()) && static_cast<int>(group.size()) < NUM_SLOTS; i++)
+        {
+            Found found;
+            if (Distance(g_Config.Cabinets[i].Position, g_Anchor) <= GROUP_RADIUS && TryFind(i, found))
+                group.push_back(found);
+        }
+
+        return group;
+    }
+
+    // Works out where each model's origin goes. A cabinet whose model won't load is left out.
+    void PrepareCabinets()
+    {
+        for (auto slot = g_Slots.begin(); slot != g_Slots.end();)
+        {
+            const auto& entry = EntryOf(*slot);
+            if (!LoadCabinetModel(entry.Game->Model))
+            {
+                LOGF("[%s]: the %s cabinet model did not load, leaving it out.", entry.Name.c_str(), entry.Game->Name);
+                slot = g_Slots.erase(slot);
+                continue;
+            }
+
+            slot->CabinetCoords = CabinetOrigin(GetCabinetShape(entry.Game->Model), entry.Position, entry.Heading);
+            STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED(entry.Game->Model);
+            ++slot;
+        }
     }
 
     bool PatchLookup()
@@ -382,7 +375,7 @@ namespace
             coords[0].Float = g_Slots[i].CabinetCoords.x;
             coords[1].Float = g_Slots[i].CabinetCoords.y;
             coords[2].Float = g_Slots[i].CabinetCoords.z;
-            cabs[CABS_HEADINGS + 1 + i].Float = g_Slots[i].Heading;
+            cabs[CABS_HEADINGS + 1 + i].Float = EntryOf(g_Slots[i]).Heading;
         }
     }
 
@@ -394,15 +387,16 @@ namespace
 
         for (auto& slot : g_Slots)
         {
-            if (slot.Cabinet && ENTITY::DOES_ENTITY_EXIST(slot.Cabinet) && ENTITY::GET_ENTITY_MODEL(slot.Cabinet) == slot.Info->Plays->Cabinet)
+            const auto& entry = EntryOf(slot);
+            if (slot.Cabinet && ENTITY::DOES_ENTITY_EXIST(slot.Cabinet) && IsModelOfGame(*entry.Game, ENTITY::GET_ENTITY_MODEL(slot.Cabinet)))
             {
-                LOGF("%s: the cabinet was left behind, deleting it.", slot.Info->Place);
+                LOGF("[%s]: the cabinet was left behind, deleting it.", entry.Name.c_str());
                 ENTITY::SET_ENTITY_AS_MISSION_ENTITY(slot.Cabinet, TRUE, TRUE);
                 OBJECT::DELETE_OBJECT(&slot.Cabinet);
             }
 
-            if (slot.DummyHidden)
-                ENTITY::REMOVE_MODEL_HIDE(slot.DummyCoords.x, slot.DummyCoords.y, slot.DummyCoords.z, MATCH_RADIUS, slot.Info->Dummy, FALSE);
+            if (slot.OldHidden)
+                ENTITY::REMOVE_MODEL_HIDE(slot.Where.OldCoords.x, slot.Where.OldCoords.y, slot.Where.OldCoords.z, MATCH_RADIUS, slot.Where.OldModel, FALSE);
         }
 
         RestoreLookup();
@@ -415,7 +409,7 @@ namespace
         LOGF("Stopping the cabinet manager: %s.", reason);
 
         // The same request to quit that the arcade uses.
-        *getGlobalPtr(g_ScriptData.Glb.AcmData) |= 1;
+        *getGlobalPtr(g_ScriptData.Glb.AcmData) |= ACM_QUIT;
 
         const int requested = MISC::GET_GAME_TIMER();
         while (SCRIPT::IS_THREAD_ACTIVE(g_Manager.ThreadId) && MISC::GET_GAME_TIMER() - requested < STOP_TIMEOUT_MS)
@@ -431,7 +425,7 @@ namespace
             LOGF("The cabinet manager quit after %d ms.", MISC::GET_GAME_TIMER() - requested);
         }
 
-        *getGlobalPtr(g_ScriptData.Glb.AcmData) &= ~1ull;
+        *getGlobalPtr(g_ScriptData.Glb.AcmData) &= ~ACM_QUIT;
         CleanUpGroup();
     }
 
@@ -447,8 +441,9 @@ namespace
         if (SCRIPT::GET_NUMBER_OF_THREADS_RUNNING_THE_SCRIPT_WITH_THIS_HASH(CAB_MANAGER) > 0)
             return FailGroup("A cabinet manager is already running, not starting another.");
 
-        if (!PositionCabinets())
-            return FailGroup("Could not prepare the cabinets.");
+        PrepareCabinets();
+        if (g_Slots.empty())
+            return FailGroup("None of the cabinets could be prepared.");
 
         const int requested = MISC::GET_GAME_TIMER();
         while (!SCRIPT::HAS_SCRIPT_WITH_NAME_HASH_LOADED(CAB_MANAGER))
@@ -468,14 +463,18 @@ namespace
         }
 
         *CurrentPropertyGlobal() = -1; // outside any property
-        *getGlobalPtr(g_ScriptData.Glb.AcmData) &= ~1ull;
+
+        // The games come from the settings below, so make sure the manager isn't asked to re-read them.
+        if (*getGlobalPtr(g_ScriptData.Glb.AcmData) & ACM_REFRESH)
+            LOG("Clearing a cabinet refresh request left over from before.");
+        *getGlobalPtr(g_ScriptData.Glb.AcmData) &= ~(ACM_QUIT | ACM_REFRESH);
 
         int64_t args[ARG_COUNT]{};
         args[ARG_INSTANCE] = 128;
         args[ARG_VARIANTS] = NUM_SLOTS;
         args[ARG_TYPES] = NUM_SLOTS;
         for (int i = 0; i < NUM_SLOTS; i++)
-            args[ARG_TYPES + 1 + i] = i < static_cast<int>(g_Slots.size()) ? g_Slots[i].Info->Plays->Type : -1;
+            args[ARG_TYPES + 1 + i] = i < static_cast<int>(g_Slots.size()) ? EntryOf(g_Slots[i]).Game->Type : -1;
         args[ARG_PROPERTY_TYPE] = 0; // arcade
 
         g_Manager = {};
@@ -496,17 +495,32 @@ namespace
 
         WritePositions(statics);
         LOGF("Cabinet manager started, thread %d.", g_Manager.ThreadId);
+        for (int i = 0; i < static_cast<int>(g_Slots.size()); i++)
+        {
+            const auto& entry = EntryOf(g_Slots[i]);
+            LOGF("Slot %d: [%s], %s.", i, entry.Name.c_str(), entry.Game->Name);
+        }
+    }
+
+    bool IsGameRunning(const Slot& slot)
+    {
+        return SCRIPT::GET_NUMBER_OF_THREADS_RUNNING_THE_SCRIPT_WITH_THIS_HASH(EntryOf(slot).Game->Script) > 0;
+    }
+
+    bool IsPlaying()
+    {
+        return g_Manager.ThreadId && (g_Manager.PlayerHidden || std::any_of(g_Slots.begin(), g_Slots.end(), IsGameRunning));
     }
 
     void LogGames()
     {
         for (auto& slot : g_Slots)
         {
-            const bool running = SCRIPT::GET_NUMBER_OF_THREADS_RUNNING_THE_SCRIPT_WITH_THIS_HASH(slot.Info->Plays->Script) > 0;
+            const bool running = IsGameRunning(slot);
             if (running == slot.GameRunning)
                 continue;
 
-            LOGF("%s: the %s game script %s.", slot.Info->Place, slot.Info->Plays->Name, running ? "started" : "ended");
+            LOGF("[%s]: the %s game script %s.", EntryOf(slot).Name.c_str(), EntryOf(slot).Game->Name, running ? "started" : "ended");
             slot.GameRunning = running;
         }
     }
@@ -545,32 +559,33 @@ namespace
                 continue;
 
             slot.Cabinet = cabinet;
+            const auto& entry = EntryOf(slot);
             if (!ENTITY::DOES_ENTITY_EXIST(cabinet))
             {
-                LOGF("%s: cabinet object is now %d.", slot.Info->Place, cabinet);
+                LOGF("[%s]: cabinet object is now %d.", entry.Name.c_str(), cabinet);
                 continue;
             }
 
-            if (slot.InteriorId)
-                INTERIOR::FORCE_ROOM_FOR_ENTITY(cabinet, slot.InteriorId, slot.Room);
+            if (slot.Where.InteriorId)
+                INTERIOR::FORCE_ROOM_FOR_ENTITY(cabinet, slot.Where.InteriorId, slot.Where.Room);
 
-            // Only hide the decorative machine once there is a cabinet to take its place.
-            if (!slot.DummyHidden)
+            // Only hide the old machine once there is a cabinet to take its place.
+            if (slot.Where.OldModel && !slot.OldHidden)
             {
-                ENTITY::CREATE_MODEL_HIDE(slot.DummyCoords.x, slot.DummyCoords.y, slot.DummyCoords.z, MATCH_RADIUS, slot.Info->Dummy, TRUE);
-                slot.DummyHidden = true;
+                ENTITY::CREATE_MODEL_HIDE(slot.Where.OldCoords.x, slot.Where.OldCoords.y, slot.Where.OldCoords.z, MATCH_RADIUS, slot.Where.OldModel, TRUE);
+                slot.OldHidden = true;
             }
 
             const auto coords = ENTITY::GET_ENTITY_COORDS(cabinet, FALSE);
-            LOGF("%s: %s cabinet created (slot %d) at %.3f, %.3f, %.3f, heading %.1f; old machine hidden.", slot.Info->Place, slot.Info->Plays->Name, i, coords.x, coords.y, coords.z,
-                ENTITY::GET_ENTITY_HEADING(cabinet));
+            LOGF("[%s]: %s cabinet created (slot %d) at %.3f, %.3f, %.3f, heading %.1f, interior %d%s.", entry.Name.c_str(), entry.Game->Name, i, coords.x, coords.y, coords.z,
+                ENTITY::GET_ENTITY_HEADING(cabinet), slot.Where.InteriorId, slot.OldHidden ? "; old machine hidden" : "");
         }
 
         const int nearSlot = static_cast<int>(*PlayerGpbd(GPBD_NEAR_SLOT));
         if (nearSlot != g_Manager.NearSlot)
         {
             if (nearSlot >= 0 && nearSlot < static_cast<int>(g_Slots.size()))
-                LOGF("The manager has the player at %s (%s).", g_Slots[nearSlot].Info->Place, g_Slots[nearSlot].Info->Plays->Name);
+                LOGF("The manager has the player at [%s] (%s).", EntryOf(g_Slots[nearSlot]).Name.c_str(), EntryOf(g_Slots[nearSlot]).Game->Name);
             else
                 LOGF("The manager's player slot is now %d.", nearSlot);
             g_Manager.NearSlot = nearSlot;
@@ -580,7 +595,7 @@ namespace
 
         // As inside the arcades: the manager asks for the player to be hidden during some games, and the
         // way it does that doesn't work in single player.
-        const bool hidePlayer = (*getGlobalPtr(g_ScriptData.Glb.AcmData) & (1 << 1)) != 0;
+        const bool hidePlayer = (*getGlobalPtr(g_ScriptData.Glb.AcmData) & ACM_HIDE_PLAYER) != 0;
         if (hidePlayer || g_Manager.PlayerHidden)
             ENTITY::SET_ENTITY_VISIBLE(PLAYER::PLAYER_PED_ID(), !hidePlayer, FALSE);
         if (hidePlayer != g_Manager.PlayerHidden)
@@ -595,10 +610,155 @@ namespace
             for (const auto& slot : g_Slots)
             {
                 const bool exists = ENTITY::DOES_ENTITY_EXIST(slot.Cabinet);
-                LOGF("After %d ms, %s: cabinet %d, exists %d, visible %d, %.1f m from the player.", SNAPSHOT_MS, slot.Info->Place, slot.Cabinet, exists,
-                    exists && ENTITY::IS_ENTITY_VISIBLE(slot.Cabinet), DistanceFromPlayer(slot.Info->Coords));
+                LOGF("After %d ms, [%s]: cabinet %d, exists %d, visible %d, %.1f m from the player.", SNAPSHOT_MS, EntryOf(slot).Name.c_str(), slot.Cabinet, exists,
+                    exists && ENTITY::IS_ENTITY_VISIBLE(slot.Cabinet), DistanceFromPlayer(EntryOf(slot).Position));
             }
         }
+    }
+
+    void ForgetVisit()
+    {
+        g_Candidate.clear();
+        g_LateArrivals.clear();
+    }
+
+    // The manager can't gain cabinets while running, so start again if another old machine turns up,
+    // for example when an interior loads.
+    void CheckLateArrivals()
+    {
+        if (MISC::GET_GAME_TIMER() < g_NextLateCheck)
+            return;
+        g_NextLateCheck = MISC::GET_GAME_TIMER() + LATE_CHECK_MS;
+
+        // Not while standing at a cabinet, and not from so far off that it wouldn't start again.
+        const float distance = DistanceFromGroup();
+        if (distance < AT_CABINET_DISTANCE || distance >= START_DISTANCE || IsPlaying() || static_cast<int>(g_Slots.size()) >= NUM_SLOTS)
+            return;
+
+        for (int i = 0; i < static_cast<int>(g_Config.Cabinets.size()); i++)
+        {
+            const bool shown = std::any_of(g_Slots.begin(), g_Slots.end(), [i](const Slot& slot) { return slot.Where.Entry == i; });
+            Found found;
+            if (shown || g_LateArrivals.contains(i) || Distance(g_Config.Cabinets[i].Position, g_Anchor) > GROUP_RADIUS || !TryFind(i, found))
+                continue;
+
+            g_LateArrivals.insert(i);
+            LOGF("[%s] can be shown now.", g_Config.Cabinets[i].Name.c_str());
+            StopManager("restarting with more cabinets");
+            return;
+        }
+    }
+
+    void SearchForGroup()
+    {
+        if (MISC::GET_GAME_TIMER() < g_NextSearchTime)
+            return;
+        g_NextSearchTime = MISC::GET_GAME_TIMER() + SEARCH_INTERVAL_MS;
+
+        if (g_WaitForPlayerToLeave)
+        {
+            for (const auto& entry : g_Config.Cabinets)
+            {
+                if (DistanceFromPlayer(entry.Position) <= STOP_DISTANCE)
+                    return;
+            }
+            g_WaitForPlayerToLeave = false;
+        }
+
+        const auto group = FindGroup();
+        std::vector<int> candidate;
+        for (const auto& found : group)
+            candidate.push_back(found.Entry);
+
+        if (candidate != g_Candidate)
+        {
+            g_Candidate = candidate;
+            g_CandidateSince = MISC::GET_GAME_TIMER();
+            return;
+        }
+
+        if (candidate.empty() || MISC::GET_GAME_TIMER() - g_CandidateSince < SETTLE_MS)
+            return;
+
+        g_Candidate.clear();
+        for (const auto& found : group)
+        {
+            Slot slot;
+            slot.Where = found;
+            g_Slots.push_back(slot);
+        }
+
+        LOGF("Starting a group of %d cabinet(s).", static_cast<int>(g_Slots.size()));
+        StartManager();
+    }
+
+    // Reads the config file again and starts over.
+    void Reload()
+    {
+        if (IsPlaying())
+        {
+            LOG("Not reloading during a game.");
+            Notify("ArcadeSP: finish your game before reloading.");
+            return;
+        }
+
+        if (g_Manager.ThreadId)
+            StopManager("reloading the config");
+
+        RemoveBlips();
+        g_Config = LoadCabinetConfig();
+        ForgetVisit();
+        g_WaitForPlayerToLeave = false;
+        g_NextSearchTime = 0;
+
+        auto message = std::format("ArcadeSP: {} cabinets loaded.", g_Config.Cabinets.size());
+        if (g_Config.Skipped)
+            message += std::format(" {} left out, see ArcadeSP.log.", g_Config.Skipped);
+        Notify(message.c_str());
+    }
+
+    // True once each time the key is pressed with exactly its modifiers held.
+    bool KeyPressed(const KeyCombo& combo, bool& wasDown)
+    {
+        const bool down = IsKeyDown(combo.Key) && IsKeyDown(VK_CONTROL) == combo.Ctrl && IsKeyDown(VK_SHIFT) == combo.Shift && IsKeyDown(VK_MENU) == combo.Alt;
+        const bool pressed = down && !wasDown;
+        wasDown = down;
+        return pressed;
+    }
+
+    void UpdateKeys()
+    {
+        const bool place = KeyPressed(g_Config.PlaceKey, g_PlaceKeyDown);
+        const bool reload = KeyPressed(g_Config.ReloadKey, g_ReloadKeyDown);
+        if (g_ReloadAt || HUD::IS_PAUSE_MENU_ACTIVE())
+            return;
+
+        if (reload)
+        {
+            LOG("Reload key pressed.");
+            CancelPlacement();
+            Reload();
+        }
+        else if (place && !IsPlacing())
+        {
+            LOG("Place key pressed.");
+            if (IsPlaying())
+                Notify("ArcadeSP: finish your game before placing a cabinet.");
+            else
+                StartPlacement(g_Config);
+        }
+    }
+
+    void UpdatePlacing()
+    {
+        PlacementResult placed;
+        if (UpdatePlacement(g_Config, placed) != ePlacement::ACCEPTED)
+            return;
+
+        if (AppendCabinet(g_Config, placed.Entry, placed.ReplacesModel))
+            g_ReloadAt = MISC::GET_GAME_TIMER() + RELOAD_DELAY_MS;
+        else
+            Notify("ArcadeSP: could not save the cabinet, see ArcadeSP.log.");
     }
 }
 
@@ -607,45 +767,49 @@ void UpdateStreetMachines(bool arcadeIdle)
     if (g_IsEnhanced || g_Disabled)
         return;
 
-    UpdateMachineBlips();
+    if (!g_ConfigLoaded)
+    {
+        g_Config = LoadCabinetConfig();
+        g_ConfigLoaded = true;
+    }
+
+    UpdateBlips();
 
     if (!arcadeIdle)
     {
+        CancelPlacement();
         if (g_Manager.ThreadId)
             StopManager("an arcade is being used");
         g_Slots.clear();
+        ForgetVisit();
         return;
+    }
+
+    UpdateKeys();
+    UpdatePlacing();
+
+    if (g_ReloadAt && MISC::GET_GAME_TIMER() >= g_ReloadAt)
+    {
+        g_ReloadAt = 0;
+        Reload();
     }
 
     if (g_Manager.ThreadId)
     {
         if (DistanceFromGroup() > STOP_DISTANCE)
-            StopManager("the player left");
-        else
-            UpdateManager();
-        return;
-    }
-
-    if (MISC::GET_GAME_TIMER() < g_NextSearchTime)
-        return;
-    g_NextSearchTime = MISC::GET_GAME_TIMER() + SEARCH_INTERVAL_MS;
-
-    if (g_WaitForPlayerToLeave)
-    {
-        for (const auto& machine : MACHINES)
         {
-            if (DistanceFromPlayer(machine.Coords) <= STOP_DISTANCE)
-                return;
+            StopManager("the player left");
+            ForgetVisit();
         }
-        g_WaitForPlayerToLeave = false;
+        else
+        {
+            UpdateManager();
+            if (g_Manager.ThreadId && !IsPlacing() && !g_ReloadAt)
+                CheckLateArrivals();
+        }
+        return;
     }
 
-    if (!g_Slots.empty() && DistanceFromGroup() > STOP_DISTANCE)
-        g_Slots.clear();
-
-    if (g_Slots.empty())
-        SelectGroup();
-
-    if (!g_Slots.empty() && DistanceFromGroup() < START_DISTANCE && LocateIndoorMachines())
-        StartManager();
+    if (!IsPlacing() && !g_ReloadAt)
+        SearchForGroup();
 }
