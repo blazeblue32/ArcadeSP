@@ -10,7 +10,7 @@ struct CabinetGame
 {
     const char* Name;
     int Type;        // the manager's number for it
-    uint32_t Model;  // used for placing and previewing
+    uint32_t Model;  // used for working out where the cabinet goes
     uint32_t Script; // runs while the game is being played
     int Colour;      // default map icon colour
 };
@@ -39,9 +39,9 @@ struct CabinetConfig
     bool MapIcons = true;
     KeyCombo PlaceKey;
     KeyCombo ReloadKey;
-    const CabinetGame* NewMachineGame = nullptr;
     std::map<const CabinetGame*, int> Colours;
     std::vector<CabinetEntry> Cabinets;
+    int Spots = 0;   // entries with no game yet
     int Skipped = 0; // entries with mistakes in them
 
     int ColourOf(const CabinetGame* game) const
@@ -51,7 +51,7 @@ struct CabinetConfig
     }
 };
 
-// A decorative machine the placement key recognises.
+// A decorative machine the spot key recognises.
 struct OldMachineModel
 {
     const char* Name;
@@ -66,6 +66,6 @@ bool IsModelOfGame(const CabinetGame& game, uint32_t model);
 // Reads the config file, writing the default one first if there is none.
 CabinetConfig LoadCabinetConfig();
 
-// Adds a cabinet to the end of the config file under a new name, leaving the rest of the file alone.
-// replacesModel is the old machine's model name, or nullptr. Returns false if the file can't be written.
-bool AppendCabinet(const CabinetConfig& config, const CabinetEntry& entry, const char* replacesModel);
+// Adds an empty spot to the end of the config file, leaving the rest of the file alone. replacesModel is
+// the old machine's model name, or nullptr. Sets name to the new section's. False if it can't be written.
+bool AppendSpot(const CabinetEntry& entry, const char* replacesModel, std::string& name);

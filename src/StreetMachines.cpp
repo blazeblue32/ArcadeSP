@@ -15,6 +15,7 @@
 #include "rage/scrValue.hpp"
 #include <natives.h>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <format>
 #include <set>
@@ -74,6 +75,7 @@ namespace
     constexpr float STOP_DISTANCE = 80.0f;
     constexpr float GROUP_RADIUS = 100.0f; // cabinets this close to each other share one manager
     constexpr float MATCH_RADIUS = 0.45f;  // old machines can be under 1 m apart
+    constexpr float SEARCH_RADIUS = 1.5f;  // a machine's middle can be well above its origin
     constexpr float AT_CABINET_DISTANCE = 2.5f;
     constexpr int LOAD_TIMEOUT_MS = 10000;
     constexpr int STOP_TIMEOUT_MS = 3000;
@@ -81,13 +83,12 @@ namespace
     constexpr int SEARCH_INTERVAL_MS = 500;
     constexpr int SETTLE_MS = 1000;       // old machines load one by one, so wait until no more turn up
     constexpr int LATE_CHECK_MS = 2000;
-    constexpr int RELOAD_DELAY_MS = 600;  // after placing, once the buttons have been let go
 
     // A listed cabinet that can be shown now.
     struct Found
     {
         int Entry = -1;
-        uint32_t OldModel = 0; // 0 if it replaces nothing
+        uint32_t OldModel = 0; // 0 if it replaces nothing, or the old machine can't be found as an object
         Vector3 OldCoords{};
         Interior InteriorId = 0;
         Hash Room = 0;
@@ -134,7 +135,6 @@ namespace
     bool g_Disabled = false;             // this game build isn't the one the offsets are for
     int g_NextSearchTime = 0;
     int g_NextLateCheck = 0;
-    int g_ReloadAt = 0;
     bool g_PlaceKeyDown = false;
     bool g_ReloadKeyDown = false;
 
@@ -208,8 +208,9 @@ namespace
         g_Blips.clear();
     }
 
-    // Whether a listed cabinet can be shown now. One that replaces a machine needs that machine to be
-    // loaded, which for indoor ones means the interior is.
+    // Whether a listed cabinet can be shown now. Indoors, one that replaces a machine needs that machine
+    // to be loaded, which shows the interior is. Outdoors it can always be shown: some old machines are
+    // fixed scenery that can't be found as objects.
     bool TryFind(int index, Found& found)
     {
         const auto& entry = g_Config.Cabinets[index];
@@ -221,18 +222,26 @@ namespace
             const auto& at = entry.ReplacesAt;
             for (uint32_t model : entry.Replaces)
             {
-                const Object old = OBJECT::GET_CLOSEST_OBJECT_OF_TYPE(at.x, at.y, at.z, MATCH_RADIUS, model, FALSE, FALSE, FALSE);
+                const Object old = OBJECT::GET_CLOSEST_OBJECT_OF_TYPE(at.x, at.y, at.z, SEARCH_RADIUS, model, FALSE, FALSE, FALSE);
                 if (!ENTITY::DOES_ENTITY_EXIST(old))
                     continue;
 
+                const auto coords = ENTITY::GET_ENTITY_COORDS(old, FALSE);
+                if (std::hypot(coords.x - at.x, coords.y - at.y) >= MATCH_RADIUS || std::abs(coords.z - at.z) >= MATCH_RADIUS)
+                    continue;
+
                 found.OldModel = model;
-                found.OldCoords = ENTITY::GET_ENTITY_COORDS(old, FALSE);
+                found.OldCoords = coords;
                 found.InteriorId = INTERIOR::GET_INTERIOR_FROM_ENTITY(old);
                 found.Room = INTERIOR::GET_ROOM_KEY_FROM_ENTITY(old);
                 return true;
             }
 
-            return false;
+            if (INTERIOR::GET_INTERIOR_AT_COORDS(at.x, at.y, at.z + 0.5f))
+                return false;
+
+            found.OldCoords = at;
+            return true;
         }
 
         if (entry.Room)
@@ -379,6 +388,35 @@ namespace
         }
     }
 
+    // How far a model hide has to reach from a machine's origin. It may go by the model's middle, which
+    // for the large machine is well above its origin.
+    float HideRadius(uint32_t model)
+    {
+        Vector3 min{}, max{};
+        MISC::GET_MODEL_DIMENSIONS(model, &min, &max);
+        return std::max(MATCH_RADIUS, std::abs(min.z + max.z) / 2.0f + 0.25f);
+    }
+
+    // Hides or restores the machine a cabinet replaces. If it couldn't be found, this goes by the listed
+    // models at the listed spot.
+    void SetOldHidden(Slot& slot, bool hidden)
+    {
+        const auto& at = slot.Where.OldCoords;
+        const auto models = slot.Where.OldModel ? std::vector<uint32_t>{slot.Where.OldModel} : EntryOf(slot).Replaces;
+
+        for (uint32_t model : models)
+        {
+            const float radius = HideRadius(model);
+            if (hidden)
+                ENTITY::CREATE_MODEL_HIDE(at.x, at.y, at.z, radius, model, TRUE);
+            else
+                ENTITY::REMOVE_MODEL_HIDE(at.x, at.y, at.z, radius, model, FALSE);
+        }
+
+        slot.OldHidden = hidden;
+        LOGF("[%s]: old machine %s, within %.2f m of %.3f, %.3f, %.3f.", EntryOf(slot).Name.c_str(), hidden ? "hidden" : "restored", HideRadius(models.front()), at.x, at.y, at.z);
+    }
+
     // Removes everything this file added to the world and the game, once the manager has gone.
     void CleanUpGroup()
     {
@@ -396,7 +434,7 @@ namespace
             }
 
             if (slot.OldHidden)
-                ENTITY::REMOVE_MODEL_HIDE(slot.Where.OldCoords.x, slot.Where.OldCoords.y, slot.Where.OldCoords.z, MATCH_RADIUS, slot.Where.OldModel, FALSE);
+                SetOldHidden(slot, false);
         }
 
         RestoreLookup();
@@ -570,15 +608,13 @@ namespace
                 INTERIOR::FORCE_ROOM_FOR_ENTITY(cabinet, slot.Where.InteriorId, slot.Where.Room);
 
             // Only hide the old machine once there is a cabinet to take its place.
-            if (slot.Where.OldModel && !slot.OldHidden)
-            {
-                ENTITY::CREATE_MODEL_HIDE(slot.Where.OldCoords.x, slot.Where.OldCoords.y, slot.Where.OldCoords.z, MATCH_RADIUS, slot.Where.OldModel, TRUE);
-                slot.OldHidden = true;
-            }
+            if (!entry.Replaces.empty() && !slot.OldHidden)
+                SetOldHidden(slot, true);
 
             const auto coords = ENTITY::GET_ENTITY_COORDS(cabinet, FALSE);
             LOGF("[%s]: %s cabinet created (slot %d) at %.3f, %.3f, %.3f, heading %.1f, interior %d%s.", entry.Name.c_str(), entry.Game->Name, i, coords.x, coords.y, coords.z,
-                ENTITY::GET_ENTITY_HEADING(cabinet), slot.Where.InteriorId, slot.OldHidden ? "; old machine hidden" : "");
+                ENTITY::GET_ENTITY_HEADING(cabinet), slot.Where.InteriorId,
+                !slot.OldHidden ? "" : slot.Where.OldModel ? "; old machine hidden" : "; old machine not found as an object, hiding its model at the spot");
         }
 
         const int nearSlot = static_cast<int>(*PlayerGpbd(GPBD_NEAR_SLOT));
@@ -712,6 +748,8 @@ namespace
         g_NextSearchTime = 0;
 
         auto message = std::format("ArcadeSP: {} cabinets loaded.", g_Config.Cabinets.size());
+        if (g_Config.Spots)
+            message += std::format(" {} empty spots.", g_Config.Spots);
         if (g_Config.Skipped)
             message += std::format(" {} left out, see ArcadeSP.log.", g_Config.Skipped);
         Notify(message.c_str());
@@ -730,7 +768,7 @@ namespace
     {
         const bool place = KeyPressed(g_Config.PlaceKey, g_PlaceKeyDown);
         const bool reload = KeyPressed(g_Config.ReloadKey, g_ReloadKeyDown);
-        if (g_ReloadAt || HUD::IS_PAUSE_MENU_ACTIVE())
+        if (HUD::IS_PAUSE_MENU_ACTIVE())
             return;
 
         if (reload)
@@ -741,11 +779,11 @@ namespace
         }
         else if (place && !IsPlacing())
         {
-            LOG("Place key pressed.");
+            LOG("Spot key pressed.");
             if (IsPlaying())
-                Notify("ArcadeSP: finish your game before placing a cabinet.");
+                Notify("ArcadeSP: finish your game before saving a spot.");
             else
-                StartPlacement(g_Config);
+                StartPlacement();
         }
     }
 
@@ -755,10 +793,11 @@ namespace
         if (UpdatePlacement(g_Config, placed) != ePlacement::ACCEPTED)
             return;
 
-        if (AppendCabinet(g_Config, placed.Entry, placed.ReplacesModel))
-            g_ReloadAt = MISC::GET_GAME_TIMER() + RELOAD_DELAY_MS;
+        std::string name;
+        if (AppendSpot(placed.Entry, placed.ReplacesModel, name))
+            Notify(std::format("ArcadeSP: saved [{}] to ArcadeSP-cabinets.ini.", name).c_str());
         else
-            Notify("ArcadeSP: could not save the cabinet, see ArcadeSP.log.");
+            Notify("ArcadeSP: could not save the spot, see ArcadeSP.log.");
     }
 }
 
@@ -788,12 +827,6 @@ void UpdateStreetMachines(bool arcadeIdle)
     UpdateKeys();
     UpdatePlacing();
 
-    if (g_ReloadAt && MISC::GET_GAME_TIMER() >= g_ReloadAt)
-    {
-        g_ReloadAt = 0;
-        Reload();
-    }
-
     if (g_Manager.ThreadId)
     {
         if (DistanceFromGroup() > STOP_DISTANCE)
@@ -804,12 +837,12 @@ void UpdateStreetMachines(bool arcadeIdle)
         else
         {
             UpdateManager();
-            if (g_Manager.ThreadId && !IsPlacing() && !g_ReloadAt)
+            if (g_Manager.ThreadId && !IsPlacing())
                 CheckLateArrivals();
         }
         return;
     }
 
-    if (!IsPlacing() && !g_ReloadAt)
+    if (!IsPlacing())
         SearchForGroup();
 }

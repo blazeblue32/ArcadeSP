@@ -33,21 +33,25 @@ namespace
 ;
 ;   Game     = Space Monkey 3, Badlands Revenge II, The Wizard's Ruin, Race and Chase Street,
 ;              Race and Chase Trucks, Race and Chase Bikes, Defender of the Faith, Monkey's Paradise,
-;              Penetrator, Invade and Persuade II, Street Crimes, QUB3D or Camhedz
+;              Penetrator, Invade and Persuade II, Street Crimes, QUB3D or Camhedz.
+;              Leave it empty to keep a spot without putting a cabinet there.
 ;   Position = x, y, z    the middle of the cabinet's base, on the floor
 ;   Heading  = degrees    the direction you face when you stand in front of the cabinet
-;   Replaces = model at x, y, z    optional: an old machine to hide. The cabinet only appears while
-;              that machine is there. Several possible models can be separated with |
+;   Replaces = model at x, y, z    optional: an old machine to hide. Several possible models can be
+;              separated with |. Indoors, the cabinet only appears once that machine has loaded.
+;
+; To add a cabinet, stand where you want it and press the spot key. That adds an empty spot to the end
+; of this file. Type a game after its "Game =", save, then press the reload key.
 ;
 ; Street Crimes cabinets listed one after another take different colours.
 ; Racing cabinets need about 3 m of width, gun games about 2 m, the rest under 1.1 m.
 
 [Settings]
-MapIcons       = true
-PlaceKey       = Ctrl+F9
-ReloadKey      = Ctrl+F10
-; The game given to a cabinet added with the place key.
-NewMachineGame = QUB3D
+MapIcons  = true
+; Adds an empty spot in front of you.
+PlaceKey  = F8
+; Reads this file again.
+ReloadKey = F10
 
 [Icon colours]
 ; The game's map blip colour numbers.
@@ -72,9 +76,9 @@ Heading  = 230
 Replaces = prop_arcade_01 at -1669.289, -1054.267, 13.094
 
 [Del Perro Pier 2]
-; The large machine.
-Game     = Space Monkey 3
-Position = -1667.535, -1051.187, 12.158
+; The broken large machine. The racing cabinet is deeper, so it stands a little further forward.
+Game     = Race and Chase Street
+Position = -1667.290, -1051.393, 12.158
 Heading  = 50
 Replaces = prop_arcade_02 at -1667.477, -1051.118, 12.158
 
@@ -96,12 +100,6 @@ Position = -2194.468, 4288.353, 48.165
 Heading  = 240
 Replaces = prop_arcade_01 at -2194.468, 4288.353, 49.105
 
-[Tequi-la-la]
-Game     = Monkey's Paradise
-Position = -571.272, 287.640, 78.172
-Heading  = 275
-Replaces = prop_arcade_01 at -571.272, 287.640, 79.112
-
 [Lifeinvader 1]
 Game     = Penetrator
 Position = -1072.582, -242.933, 43.018
@@ -113,38 +111,6 @@ Game     = QUB3D
 Position = -1073.395, -242.510, 43.018
 Heading  = 332.5
 Replaces = prop_arcade_01 at -1073.395, -242.510, 43.958
-
-; The casino penthouse machines. They only appear if something loads the penthouse with these machines in it.
-
-[Casino penthouse 1]
-Game     = Penetrator
-Position = 936.242, 129.099, 115.176
-Heading  = 77
-Replaces = vw_prop_vw_arcade_02a | vw_prop_vw_arcade_03a at 936.143, 129.120, 115.176
-
-[Casino penthouse 2]
-Game     = Defender of the Faith
-Position = 935.662, 130.029, 115.176
-Heading  = 167
-Replaces = vw_prop_vw_arcade_02b | vw_prop_vw_arcade_03b at 935.636, 129.916, 115.176
-
-[Casino penthouse 3]
-Game     = Monkey's Paradise
-Position = 934.731, 129.448, 115.176
-Heading  = 257
-Replaces = vw_prop_vw_arcade_02c | vw_prop_vw_arcade_03c at 934.833, 129.423, 115.176
-
-[Casino penthouse 4]
-Game     = The Wizard's Ruin
-Position = 935.313, 128.518, 115.176
-Heading  = 347
-Replaces = vw_prop_vw_arcade_02d | vw_prop_vw_arcade_03d at 935.339, 128.628, 115.176
-
-[Casino penthouse 5]
-Game     = Street Crimes
-Position = 946.755, 121.218, 115.164
-Heading  = 302
-Replaces = vw_prop_vw_arcade_01a | vw_prop_vw_arcade_03c at 946.796, 121.244, 115.164
 )ini";
 
     std::string Trim(const std::string& text)
@@ -349,14 +315,6 @@ Replaces = vw_prop_vw_arcade_01a | vw_prop_vw_arcade_03c at 946.796, 121.244, 11
             {
                 ok = ParseKey(line.Value, config.ReloadKey);
             }
-            else if (key == "newmachinegame")
-            {
-                if (const auto game = FindGame(line.Value))
-                {
-                    config.NewMachineGame = game;
-                    ok = true;
-                }
-            }
 
             if (!ok)
                 LOGF("Line %d: setting '%s = %s' is not understood, keeping the default.", line.Number, line.Key.c_str(), line.Value.c_str());
@@ -386,6 +344,7 @@ Replaces = vw_prop_vw_arcade_01a | vw_prop_vw_arcade_03c at 946.796, 121.244, 11
         entry.Name = section.Name;
         bool hasPosition = false;
         bool hasHeading = false;
+        bool isSpot = false; // "Game =" with nothing after it
         bool ok = true;
 
         for (const auto& line : section.Lines)
@@ -395,8 +354,9 @@ Replaces = vw_prop_vw_arcade_01a | vw_prop_vw_arcade_03c at 946.796, 121.244, 11
 
             if (key == "game")
             {
+                isSpot = line.Value.empty();
                 entry.Game = FindGame(line.Value);
-                valid = entry.Game != nullptr;
+                valid = isSpot || entry.Game != nullptr;
             }
             else if (key == "position")
             {
@@ -431,13 +391,18 @@ Replaces = vw_prop_vw_arcade_01a | vw_prop_vw_arcade_03c at 946.796, 121.244, 11
             }
         }
 
-        if (ok && (!entry.Game || !hasPosition || !hasHeading))
+        if (ok && ((!entry.Game && !isSpot) || !hasPosition || !hasHeading))
         {
             LOGF("Line %d, [%s]: Game, Position and Heading are all needed.", section.Number, section.Name.c_str());
             ok = false;
         }
 
-        if (ok)
+        if (ok && isSpot)
+        {
+            LOGF("[%s] has no game yet, so nothing is placed there.", section.Name.c_str());
+            config.Spots++;
+        }
+        else if (ok)
         {
             config.Cabinets.push_back(entry);
         }
@@ -451,9 +416,8 @@ Replaces = vw_prop_vw_arcade_01a | vw_prop_vw_arcade_03c at 946.796, 121.244, 11
     CabinetConfig Parse(std::istream& stream)
     {
         CabinetConfig config;
-        config.PlaceKey = {VK_F9, true, false, false};
-        config.ReloadKey = {VK_F10, true, false, false};
-        config.NewMachineGame = FindGame("QUB3D");
+        config.PlaceKey = {VK_F8, false, false, false};
+        config.ReloadKey = {VK_F10, false, false, false};
 
         for (const auto& section : ReadSections(stream))
         {
@@ -519,11 +483,11 @@ CabinetConfig LoadCabinetConfig()
         config = Parse(defaults);
     }
 
-    LOGF("Loaded %d cabinet(s), %d left out.", static_cast<int>(config.Cabinets.size()), config.Skipped);
+    LOGF("Loaded %d cabinet(s), %d empty spot(s), %d left out.", static_cast<int>(config.Cabinets.size()), config.Spots, config.Skipped);
     return config;
 }
 
-bool AppendCabinet(const CabinetConfig& config, const CabinetEntry& entry, const char* replacesModel)
+bool AppendSpot(const CabinetEntry& entry, const char* replacesModel, std::string& name)
 {
     // Names already in the file, including entries that were left out.
     std::set<std::string> names;
@@ -538,11 +502,12 @@ bool AppendCabinet(const CabinetConfig& config, const CabinetEntry& entry, const
     }
 
     int number = 1;
-    while (names.contains(Simplify(std::format("Machine {}", number))))
+    while (names.contains(Simplify(std::format("Spot {}", number))))
         number++;
-    const auto name = std::format("Machine {}", number);
+    name = std::format("Spot {}", number);
 
-    auto text = std::format("\n[{}]\nGame     = {}\nPosition = {:.3f}, {:.3f}, {:.3f}\nHeading  = {:.1f}\n", name, entry.Game->Name, entry.Position.x, entry.Position.y, entry.Position.z, entry.Heading);
+    auto text = std::format("\n[{}]\n; Type a game after \"Game =\", save, then press the reload key.\nGame     =\nPosition = {:.3f}, {:.3f}, {:.3f}\nHeading  = {:.1f}\n",
+        name, entry.Position.x, entry.Position.y, entry.Position.z, entry.Heading);
     if (replacesModel)
         text += std::format("Replaces = {} at {:.3f}, {:.3f}, {:.3f}\n", replacesModel, entry.ReplacesAt.x, entry.ReplacesAt.y, entry.ReplacesAt.z);
     else if (entry.Room)
@@ -557,7 +522,7 @@ bool AppendCabinet(const CabinetConfig& config, const CabinetEntry& entry, const
         return false;
     }
 
-    LOGF("Added [%s] to %s: %s at %.3f, %.3f, %.3f, heading %.1f%s%s.", name.c_str(), CONFIG_FILE, entry.Game->Name, entry.Position.x, entry.Position.y, entry.Position.z, entry.Heading,
-        replacesModel ? ", replacing " : "", replacesModel ? replacesModel : "");
+    LOGF("Added [%s] to %s at %.3f, %.3f, %.3f, heading %.1f%s%s.", name.c_str(), CONFIG_FILE, entry.Position.x, entry.Position.y, entry.Position.z, entry.Heading,
+        replacesModel ? ", next to " : "", replacesModel ? replacesModel : "");
     return true;
 }

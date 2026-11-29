@@ -6,9 +6,10 @@
 namespace
 {
     constexpr int LOAD_TIMEOUT_MS = 10000;
-    constexpr float GAP = 0.6f;             // between the player and the front of the cabinet
+    constexpr float SPOT_DISTANCE = 1.0f;   // from the player to the middle of the spot, room for an upright cabinet
+    constexpr float SPOT_SIZE = 0.9f;
     constexpr float PED_HEIGHT = 1.0f;      // from the floor to a standing player's coordinates
-    constexpr float REPLACE_DISTANCE = 1.0f; // an old machine this close to the middle gets replaced
+    constexpr float REPLACE_DISTANCE = 1.0f; // an old machine this close to the spot gets noted
     constexpr float SAME_SPOT = 0.45f;
     constexpr int RELEASE_MS = 500;         // keep the buttons blocked this long afterwards
     constexpr float DEGREES = 0.0174532925f;
@@ -27,9 +28,6 @@ namespace
     struct
     {
         bool Active = false;
-        const CabinetGame* Game = nullptr;
-        CabinetShape Shape;
-        Object Preview = 0;
         int BlockUntil = 0;
     } g_Placement;
 
@@ -52,26 +50,14 @@ namespace
         return PAD::IS_DISABLED_CONTROL_JUST_PRESSED(2, padControl);
     }
 
-    void DeletePreview()
-    {
-        if (g_Placement.Preview && ENTITY::DOES_ENTITY_EXIST(g_Placement.Preview))
-        {
-            ENTITY::SET_ENTITY_AS_MISSION_ENTITY(g_Placement.Preview, TRUE, TRUE);
-            OBJECT::DELETE_OBJECT(&g_Placement.Preview);
-        }
-
-        g_Placement.Preview = 0;
-    }
-
     void Finish()
     {
-        DeletePreview();
         g_Placement.Active = false;
         g_Placement.BlockUntil = MISC::GET_GAME_TIMER() + RELEASE_MS;
     }
 
-    // The old machine standing where the new cabinet would go, unless a listed cabinet already replaces it.
-    const char* FindOldMachine(const CabinetConfig& config, const Vector3& position, Vector3& coords, Object& machine)
+    // The old machine standing at the spot, unless a listed cabinet already replaces it.
+    const char* FindOldMachine(const CabinetConfig& config, const Vector3& position, Vector3& coords)
     {
         const char* found = nullptr;
         float nearest = REPLACE_DISTANCE;
@@ -95,7 +81,6 @@ namespace
             found = old.Name;
             nearest = distance;
             coords = at;
-            machine = object;
         }
 
         return found;
@@ -141,7 +126,7 @@ void Notify(const char* message)
     HUD::END_TEXT_COMMAND_THEFEED_POST_TICKER(FALSE, FALSE);
 }
 
-bool StartPlacement(const CabinetConfig& config)
+bool StartPlacement()
 {
     const auto ped = PLAYER::PLAYER_PED_ID();
     if (g_Placement.Active)
@@ -149,23 +134,12 @@ bool StartPlacement(const CabinetConfig& config)
 
     if (ENTITY::IS_ENTITY_DEAD(ped, FALSE) || !PED::IS_PED_ON_FOOT(ped))
     {
-        Notify("ArcadeSP: stand on foot to place a cabinet.");
+        Notify("ArcadeSP: stand on foot to save a cabinet spot.");
         return false;
     }
 
-    const auto game = config.NewMachineGame;
-    if (!LoadCabinetModel(game->Model))
-    {
-        LOGF("Placement: the %s cabinet model did not load.", game->Name);
-        Notify("ArcadeSP: the cabinet model did not load.");
-        return false;
-    }
-
-    g_Placement.Game = game;
-    g_Placement.Shape = GetCabinetShape(game->Model);
-    g_Placement.Preview = 0;
     g_Placement.Active = true;
-    LOGF("Placement started with %s.", game->Name);
+    LOG("Choosing a spot.");
     return true;
 }
 
@@ -179,9 +153,8 @@ void CancelPlacement()
     if (!g_Placement.Active)
         return;
 
-    STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED(g_Placement.Game->Model);
     Finish();
-    LOG("Placement cancelled.");
+    LOG("Spot cancelled.");
 }
 
 ePlacement UpdatePlacement(const CabinetConfig& config, PlacementResult& result)
@@ -203,57 +176,30 @@ ePlacement UpdatePlacement(const CabinetConfig& config, PlacementResult& result)
         return ePlacement::CANCELLED;
     }
 
-    // The cabinet's front faces the player, who is looking along its heading.
+    // A cabinet's front faces the player, who is looking along its heading.
     const auto player = ENTITY::GET_ENTITY_COORDS(ped, TRUE);
     const float heading = ENTITY::GET_ENTITY_HEADING(ped);
     const auto forward = ENTITY::GET_ENTITY_FORWARD_VECTOR(ped);
-    const float distance = GAP + g_Placement.Shape.Depth / 2.0f;
 
-    Vector3 position{player.x + forward.x * distance, player.y + forward.y * distance, player.z - PED_HEIGHT};
+    Vector3 position{player.x + forward.x * SPOT_DISTANCE, player.y + forward.y * SPOT_DISTANCE, player.z - PED_HEIGHT};
     float ground = 0.0f;
     if (MISC::GET_GROUND_Z_FOR_3D_COORD(position.x, position.y, player.z, &ground, FALSE, FALSE) && std::abs(ground - position.z) < 1.0f)
         position.z = ground;
 
-    const auto origin = CabinetOrigin(g_Placement.Shape, position, heading);
-    const Interior interior = INTERIOR::GET_INTERIOR_FROM_ENTITY(ped);
-    const Hash room = INTERIOR::GET_ROOM_KEY_FROM_ENTITY(ped);
-
-    if (!g_Placement.Preview || !ENTITY::DOES_ENTITY_EXIST(g_Placement.Preview))
-    {
-        g_Placement.Preview = OBJECT::CREATE_OBJECT_NO_OFFSET(g_Placement.Game->Model, origin.x, origin.y, origin.z, FALSE, FALSE, FALSE, 0);
-        if (ENTITY::DOES_ENTITY_EXIST(g_Placement.Preview))
-        {
-            ENTITY::SET_ENTITY_COLLISION(g_Placement.Preview, FALSE, FALSE);
-            ENTITY::FREEZE_ENTITY_POSITION(g_Placement.Preview, TRUE);
-            ENTITY::SET_ENTITY_ALPHA(g_Placement.Preview, 150, FALSE);
-        }
-    }
-
-    if (ENTITY::DOES_ENTITY_EXIST(g_Placement.Preview))
-    {
-        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(g_Placement.Preview, origin.x, origin.y, origin.z, FALSE, FALSE, FALSE);
-        ENTITY::SET_ENTITY_HEADING(g_Placement.Preview, heading);
-        if (interior)
-            INTERIOR::FORCE_ROOM_FOR_ENTITY(g_Placement.Preview, interior, room);
-    }
-
-    // A flat disc on the floor under the cabinet.
-    const float size = std::max(g_Placement.Shape.Width, g_Placement.Shape.Depth) + 0.2f;
-    GRAPHICS::DRAW_MARKER(1, position.x, position.y, position.z, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, size, size, 0.1f, 80, 200, 255, 150, FALSE, FALSE, 2, FALSE, NULL, NULL, FALSE);
+    // A flat disc on the floor at the spot.
+    GRAPHICS::DRAW_MARKER(1, position.x, position.y, position.z, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, SPOT_SIZE, SPOT_SIZE, 0.1f, 80, 200, 255, 150, FALSE, FALSE, 2, FALSE, NULL, NULL, FALSE);
 
     Vector3 oldCoords{};
-    Object oldMachine = 0;
-    const char* oldModel = FindOldMachine(config, position, oldCoords, oldMachine);
+    const char* oldModel = FindOldMachine(config, position, oldCoords);
 
     HUD::BEGIN_TEXT_COMMAND_DISPLAY_HELP("STRING");
-    HUD::ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME(oldModel ? "Left mouse / A: replace this machine. Right mouse / B: cancel." : "Left mouse / A: place. Right mouse / B: cancel.");
+    HUD::ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME(oldModel ? "Left mouse / A: save, noting this machine. Right mouse / B: cancel." : "Left mouse / A: save spot. Right mouse / B: cancel.");
     HUD::END_TEXT_COMMAND_DISPLAY_HELP(0, FALSE, FALSE, -1);
 
     if (!Pressed(INPUT_ATTACK, INPUT_FRONTEND_ACCEPT))
         return ePlacement::CHOOSING;
 
     result = {};
-    result.Entry.Game = g_Placement.Game;
     result.Entry.Position = position;
     result.Entry.Heading = heading;
     if (oldModel)
@@ -261,12 +207,11 @@ ePlacement UpdatePlacement(const CabinetConfig& config, PlacementResult& result)
         result.ReplacesModel = oldModel;
         result.Entry.ReplacesAt = oldCoords;
     }
-    else if (interior)
+    else if (INTERIOR::GET_INTERIOR_FROM_ENTITY(ped))
     {
-        result.Entry.Room = room;
+        result.Entry.Room = INTERIOR::GET_ROOM_KEY_FROM_ENTITY(ped);
     }
 
-    STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED(g_Placement.Game->Model);
     Finish();
     return ePlacement::ACCEPTED;
 }

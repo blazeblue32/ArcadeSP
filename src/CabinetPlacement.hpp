@@ -2,10 +2,10 @@
 
 #include "CabinetConfig.hpp"
 
-// Choosing where a new cabinet goes: a see-through copy stands in front of the player until they
-// accept (left mouse, or A on a controller) or cancel (right mouse, or B).
+// Saving a spot for a new cabinet: a disc marks the floor in front of the player until they accept
+// (left mouse, or A on a controller) or cancel (right mouse, or B).
 
-// The footprint of a cabinet model relative to its origin, with the model loaded if it can be.
+// The footprint of a cabinet model relative to its origin.
 struct CabinetShape
 {
     float Width = 0.0f;
@@ -31,11 +31,11 @@ enum class ePlacement
 
 struct PlacementResult
 {
-    CabinetEntry Entry;
-    const char* ReplacesModel = nullptr; // set if the cabinet stands where an old machine is
+    CabinetEntry Entry; // with no game
+    const char* ReplacesModel = nullptr; // set if the spot is where an old machine is
 };
 
-bool StartPlacement(const CabinetConfig& config);
+bool StartPlacement();
 
 // Call every frame, whether or not a placement is in progress. result is filled in when ACCEPTED.
 ePlacement UpdatePlacement(const CabinetConfig& config, PlacementResult& result);
