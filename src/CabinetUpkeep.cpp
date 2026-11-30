@@ -5,8 +5,6 @@
 #include "rage/scrThread.hpp"
 #include "rage/scrValue.hpp"
 #include <natives.h>
-#include <algorithm>
-#include <string>
 
 namespace
 {
@@ -18,10 +16,10 @@ namespace
 
     bool g_PlayerHidden = false;
 
-    // What was last logged about one running copy of the racing game.
-    struct RacingCopy
+    // What was last logged about the racing game.
+    struct
     {
-        bool Logged = false;
+        bool Running = false;
         uint32_t Position = 0; // where in its script it is waiting
         int ThreadState = 0;
         int State = 0;
@@ -29,9 +27,7 @@ namespace
         int Changes = 0;
         int ChangedAt = 0;
         int RepeatAt = 0;
-    };
-
-    std::map<uint32_t, RacingCopy> g_RacingCopies; // by thread number
+    } g_Racing;
 
     // The claw crane doesn't ask for the player to be hidden, but needs it while its camera is in use.
     bool IsClawCameraActive()
@@ -58,79 +54,46 @@ namespace
         }
     }
 
-    // The values a new copy of the racing game was started with, and the cabinet manager's own first one, its
-    // instance number, which the manager works the game's instance number out from.
-    void LogRacingStart(uint32_t id, const rage::scrValue* stack, const rage::scrProgram* program, int copies)
+    // Where the racing game has got to, logged to show where it stops if it leaves the player stuck: where in
+    // its script it is waiting and its own progress, on each change and now and then while there is none.
+    void LogRacingGame()
     {
-        std::string values;
-        for (uint32_t i = 0; i < program->m_ArgCount && program->m_ArgCount <= program->m_StaticCount; i++)
-            values += " " + std::to_string(stack[program->m_StaticCount - program->m_ArgCount + i].Int);
-        LOGF("Racing game %u: started, %d running. Start values:%s.", id, copies, values.c_str());
-
-        auto manager = rage::scrThread::GetThread("am_mp_arc_cab_manager"_J);
-        auto managerProgram = manager ? rage::scrProgram::GetProgram(*manager->Context()->ProgramHash()) : nullptr;
-        auto managerStack = managerProgram && managerProgram->m_ArgCount && managerProgram->m_ArgCount <= managerProgram->m_StaticCount ? manager->Stack() : nullptr;
-        if (managerStack)
-            LOGF("Racing game %u: the cabinet manager's instance number is %d.", id, managerStack[managerProgram->m_StaticCount - managerProgram->m_ArgCount].Int);
-    }
-
-    // Where each copy of the racing game has got to, logged to show where one stops if it leaves the player
-    // stuck: where in its script it is waiting and its own progress, on each change and now and then while
-    // there is none.
-    void LogRacingGames()
-    {
-        const auto threads = rage::scrThread::GetThreads("road_arcade"_J);
-
-        for (auto copy = g_RacingCopies.begin(); copy != g_RacingCopies.end();)
+        auto thread = rage::scrThread::GetThread("road_arcade"_J);
+        auto program = thread ? rage::scrProgram::GetProgram(*thread->Context()->ProgramHash()) : nullptr;
+        auto stack = program && program->m_StaticCount > RACING_STATE ? thread->Stack() : nullptr;
+        if (!stack)
         {
-            const auto running = std::any_of(threads.begin(), threads.end(), [&](rage::scrThread* thread) { return *thread->Context()->Id() == copy->first; });
-            if (running)
-            {
-                ++copy;
-                continue;
-            }
-
-            LOGF("Racing game %u: ended.", copy->first);
-            copy = g_RacingCopies.erase(copy);
+            if (g_Racing.Running)
+                LOG("Racing game: ended.");
+            g_Racing = {};
+            return;
         }
 
-        for (auto thread : threads)
+        const uint32_t position = *thread->Context()->ProgramCounter();
+        const int threadState = static_cast<int>(*thread->Context()->State());
+        const int state = stack[RACING_STATE].Int;
+        const int variant = stack[RACING_VARIANT].Int;
+        const int now = MISC::GET_GAME_TIMER();
+
+        const bool changed = !g_Racing.Running || position != g_Racing.Position || threadState != g_Racing.ThreadState || state != g_Racing.State || variant != g_Racing.Variant;
+        if (changed)
         {
-            auto program = rage::scrProgram::GetProgram(*thread->Context()->ProgramHash());
-            auto stack = program && program->m_StaticCount > RACING_STATE ? thread->Stack() : nullptr;
-            if (!stack)
-                continue;
-
-            const uint32_t id = *thread->Context()->Id();
-            auto& copy = g_RacingCopies[id];
-            if (!copy.Logged)
-                LogRacingStart(id, stack, program, static_cast<int>(threads.size()));
-
-            const uint32_t position = *thread->Context()->ProgramCounter();
-            const int threadState = static_cast<int>(*thread->Context()->State());
-            const int state = stack[RACING_STATE].Int;
-            const int variant = stack[RACING_VARIANT].Int;
-            const int now = MISC::GET_GAME_TIMER();
-
-            if (!copy.Logged || position != copy.Position || threadState != copy.ThreadState || state != copy.State || variant != copy.Variant)
-            {
-                copy.Logged = true;
-                copy.Position = position;
-                copy.ThreadState = threadState;
-                copy.State = state;
-                copy.Variant = variant;
-                copy.ChangedAt = now;
-                if (++copy.Changes > RACING_MAX_CHANGES)
-                    continue;
-            }
-            else if (now < copy.RepeatAt)
-            {
-                continue;
-            }
-
-            copy.RepeatAt = now + RACING_REPEAT_MS;
-            LOGF("Racing game %u: at %u in its script, thread state %d, state %d, variant %d, unchanged for %d s.", id, position, threadState, state, variant, (now - copy.ChangedAt) / 1000);
+            g_Racing.Running = true;
+            g_Racing.Position = position;
+            g_Racing.ThreadState = threadState;
+            g_Racing.State = state;
+            g_Racing.Variant = variant;
+            g_Racing.ChangedAt = now;
+            if (++g_Racing.Changes > RACING_MAX_CHANGES)
+                return;
         }
+        else if (now < g_Racing.RepeatAt)
+        {
+            return;
+        }
+
+        g_Racing.RepeatAt = now + RACING_REPEAT_MS;
+        LOGF("Racing game: at %u in its script, thread state %d, state %d, variant %d, unchanged for %d s.", position, threadState, state, variant, (now - g_Racing.ChangedAt) / 1000);
     }
 
     // While Madam Nazar talks, her script layers a mouth animation (prop_mouth_loop) over her body
@@ -161,7 +124,7 @@ void UpdateCabinetUpkeep()
 {
     UpdatePlayerHiding();
     FixNazarTalking();
-    LogRacingGames();
+    LogRacingGame();
 }
 
 void EndCabinetUpkeep()
