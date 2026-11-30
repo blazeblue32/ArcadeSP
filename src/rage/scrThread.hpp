@@ -73,6 +73,7 @@ namespace rage
         static scrThread*& GetCurrentThread();
         static void SetCurrentThreadActive(bool active);
         static scrThread* GetThread(uint32_t hash);
+        static std::vector<scrThread*> GetThreads(uint32_t hash); // every thread running the script
 
         // Locates the current script thread slot. Must be called from a script thread, and succeed,
         // before GetCurrentThread or SetCurrentThreadActive are used.

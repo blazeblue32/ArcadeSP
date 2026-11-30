@@ -48,6 +48,21 @@ namespace rage
         return nullptr;
     }
 
+    std::vector<scrThread*> scrThread::GetThreads(uint32_t hash)
+    {
+        std::vector<scrThread*> threads;
+        if (!GetThread(hash)) // also finds the thread list
+            return threads;
+
+        for (auto& thread : *m_Threads)
+        {
+            if (thread && *thread->Context()->Id() && *thread->ScriptHash() == hash)
+                threads.push_back(thread);
+        }
+
+        return threads;
+    }
+
     bool scrThread::FindCurrentThreadSlot(uint32_t currentThreadId)
     {
         GetThread(0); // finds the thread list
