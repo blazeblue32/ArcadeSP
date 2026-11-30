@@ -14,8 +14,6 @@ namespace
     constexpr float TURN_SPEED = 45.0f;     // degrees per second
     constexpr float DEAD_ZONE = 0.15f;
     constexpr float PED_HEIGHT = 1.0f;      // from the floor to a standing player's coordinates
-    constexpr float REPLACE_DISTANCE = 1.0f; // an old machine this close to the spot gets noted
-    constexpr float SAME_SPOT = 0.45f;
     constexpr int RELEASE_MS = 500;         // keep the buttons blocked this long afterwards
     constexpr float DEGREES = 0.0174532925f;
 
@@ -124,15 +122,10 @@ namespace
         GRAPHICS::DRAW_MARKER(28, x, y, z, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.05f, 0.05f, 0.05f, 255, 220, 0, 220, FALSE, FALSE, 2, FALSE, NULL, NULL, FALSE);
     }
 
-    void ShowHelp(bool oldMachine)
+    void ShowHelp()
     {
-        const char* text;
-        if (PAD::IS_USING_KEYBOARD_AND_MOUSE(2))
-            text = oldMachine ? "WASD: move. Q / E: turn. Left mouse: save, noting this machine. Right mouse: cancel."
-                              : "WASD: move. Q / E: turn. Left mouse: save. Right mouse: cancel.";
-        else
-            text = oldMachine ? "Left stick: move. LB / RB: turn. A: save, noting this machine. B: cancel."
-                              : "Left stick: move. LB / RB: turn. A: save. B: cancel.";
+        const char* text = PAD::IS_USING_KEYBOARD_AND_MOUSE(2) ? "WASD: move. Q / E: turn. Left mouse: save. Right mouse: cancel."
+                                                               : "Left stick: move. LB / RB: turn. A: save. B: cancel.";
 
         HUD::BEGIN_TEXT_COMMAND_DISPLAY_HELP("STRING");
         HUD::ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME(text);
@@ -143,36 +136,6 @@ namespace
     {
         g_Placement.Active = false;
         g_Placement.BlockUntil = MISC::GET_GAME_TIMER() + RELEASE_MS;
-    }
-
-    // The old machine standing at the spot, unless a listed cabinet already replaces it.
-    const char* FindOldMachine(const CabinetConfig& config, const Vector3& position, Vector3& coords)
-    {
-        const char* found = nullptr;
-        float nearest = REPLACE_DISTANCE;
-        for (const auto& old : g_OldMachineModels)
-        {
-            const Object object = OBJECT::GET_CLOSEST_OBJECT_OF_TYPE(position.x, position.y, position.z + 0.5f, 1.5f, old.Model, FALSE, FALSE, FALSE);
-            if (!ENTITY::DOES_ENTITY_EXIST(object))
-                continue;
-
-            const auto at = ENTITY::GET_ENTITY_COORDS(object, FALSE);
-            const float distance = std::hypot(at.x - position.x, at.y - position.y);
-            if (distance >= nearest || std::abs(at.z - position.z) > 1.5f)
-                continue;
-
-            const bool taken = std::any_of(config.Cabinets.begin(), config.Cabinets.end(), [&](const CabinetEntry& entry) {
-                return !entry.Replaces.empty() && std::hypot(at.x - entry.ReplacesAt.x, at.y - entry.ReplacesAt.y) < SAME_SPOT && std::abs(at.z - entry.ReplacesAt.z) < SAME_SPOT;
-            });
-            if (taken)
-                continue;
-
-            found = old.Name;
-            nearest = distance;
-            coords = at;
-        }
-
-        return found;
     }
 }
 
@@ -198,7 +161,7 @@ CabinetShape GetCabinetShape(uint32_t model)
 {
     Vector3 min{}, max{};
     MISC::GET_MODEL_DIMENSIONS(model, &min, &max);
-    return {max.x - min.x, max.y - min.y, (min.x + max.x) / 2.0f, (min.y + max.y) / 2.0f, min.z};
+    return {max.x - min.x, max.y - min.y, max.z - min.z, (min.x + max.x) / 2.0f, (min.y + max.y) / 2.0f, min.z};
 }
 
 Vector3 CabinetOrigin(const CabinetShape& shape, const Vector3& position, float heading)
@@ -251,7 +214,7 @@ void CancelPlacement()
     LOG("Spot cancelled.");
 }
 
-ePlacement UpdatePlacement(const CabinetConfig& config, PlacementResult& result)
+ePlacement UpdatePlacement(CabinetEntry& result)
 {
     if (!g_Placement.Active)
     {
@@ -272,26 +235,16 @@ ePlacement UpdatePlacement(const CabinetConfig& config, PlacementResult& result)
 
     MoveSpot(ENTITY::GET_ENTITY_COORDS(ped, TRUE));
     DrawSpot();
-
-    Vector3 oldCoords{};
-    const char* oldModel = FindOldMachine(config, g_Placement.Position, oldCoords);
-    ShowHelp(oldModel != nullptr);
+    ShowHelp();
 
     if (!Pressed(INPUT_ATTACK, INPUT_FRONTEND_ACCEPT))
         return ePlacement::CHOOSING;
 
     result = {};
-    result.Entry.Position = g_Placement.Position;
-    result.Entry.Heading = g_Placement.Heading;
-    if (oldModel)
-    {
-        result.ReplacesModel = oldModel;
-        result.Entry.ReplacesAt = oldCoords;
-    }
-    else if (INTERIOR::GET_INTERIOR_FROM_ENTITY(ped))
-    {
-        result.Entry.Room = INTERIOR::GET_ROOM_KEY_FROM_ENTITY(ped);
-    }
+    result.Position = g_Placement.Position;
+    result.Heading = g_Placement.Heading;
+    if (INTERIOR::GET_INTERIOR_FROM_ENTITY(ped))
+        result.Room = INTERIOR::GET_ROOM_KEY_FROM_ENTITY(ped);
 
     Finish();
     return ePlacement::ACCEPTED;

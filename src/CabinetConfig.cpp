@@ -37,10 +37,14 @@ namespace
 ;              Leave it empty to keep a spot without putting a cabinet there.
 ;   Position = x, y, z    the middle of the cabinet's base, on the floor
 ;   Heading  = degrees    the direction you face when you stand in front of the cabinet
-;   Replaces = model at x, y, z    optional: an old machine to hide. Several possible models can be
-;              separated with |. Indoors, the cabinet only appears once that machine has loaded.
-;   Fixed    = true       optional, with Replaces: the old machine is part of the scenery, so the cabinet
-;                         doesn't wait for it to load
+;   Room     = number     indoors only, added by the spot key
+;   Hide     = model at x, y, z    optional: an old machine to hide wherever the cabinet is. Several
+;              possible models can be separated with |. Indoors, the cabinet only appears once that
+;              machine has loaded.
+;   Fixed    = true       optional, with Hide: that machine is part of the scenery, so don't wait for it
+;
+; Old arcade machines that a cabinet overlaps are hidden automatically. Hide is for ones that can't be
+; found that way, and for ones the cabinet doesn't overlap.
 ;
 ; To add a cabinet, stand where you want it and press the spot key. That adds an empty spot to the end
 ; of this file. Type a game after its "Game =", save, then press the reload key.
@@ -75,45 +79,45 @@ Camhedz                = 0
 Game     = QUB3D
 Position = -1669.289, -1054.267, 12.154
 Heading  = 230
-Replaces = prop_arcade_01 at -1669.289, -1054.267, 13.094
+Hide     = prop_arcade_01 at -1669.289, -1054.267, 13.094
 
 [Del Perro Pier 2]
-; The broken large machine. The racing cabinet is deeper, so it stands a little further forward.
+; The broken large machine is part of the scenery, so it is listed to be hidden.
 Game     = Race and Chase Street
 Position = -1667.290, -1051.393, 12.158
 Heading  = 50
-Replaces = prop_arcade_02 at -1667.477, -1051.118, 12.158
+Hide     = prop_arcade_02 at -1667.477, -1051.118, 12.158
 Fixed    = true
 
 [Del Perro Pier 3]
 Game     = The Wizard's Ruin
 Position = -1687.841, -1074.077, 12.154
 Heading  = 230
-Replaces = prop_arcade_01 at -1687.841, -1074.077, 13.094
+Hide     = prop_arcade_01 at -1687.841, -1074.077, 13.094
 
 [Del Perro Pier 4]
 Game     = Invade and Persuade II
 Position = -1646.172, -1078.022, 12.154
 Heading  = 50
-Replaces = prop_arcade_01 at -1646.172, -1078.022, 13.094
+Hide     = prop_arcade_01 at -1646.172, -1078.022, 13.094
 
 [North coast]
 Game     = Defender of the Faith
 Position = -2194.468, 4288.353, 48.165
 Heading  = 240
-Replaces = prop_arcade_01 at -2194.468, 4288.353, 49.105
+Hide     = prop_arcade_01 at -2194.468, 4288.353, 49.105
 
 [Lifeinvader 1]
 Game     = Penetrator
 Position = -1072.582, -242.933, 43.018
 Heading  = 332.5
-Replaces = prop_arcade_01 at -1072.582, -242.933, 43.958
+Hide     = prop_arcade_01 at -1072.582, -242.933, 43.958
 
 [Lifeinvader 2]
 Game     = QUB3D
 Position = -1073.395, -242.510, 43.018
 Heading  = 332.5
-Replaces = prop_arcade_01 at -1073.395, -242.510, 43.958
+Hide     = prop_arcade_01 at -1073.395, -242.510, 43.958
 )ini";
 
     std::string Trim(const std::string& text)
@@ -190,22 +194,22 @@ Replaces = prop_arcade_01 at -1073.395, -242.510, 43.958
     }
 
     // "model | model at x, y, z"
-    bool ParseReplaces(const std::string& text, CabinetEntry& entry)
+    bool ParseHide(const std::string& text, CabinetEntry& entry)
     {
         const auto at = text.find(" at ");
-        if (at == std::string::npos || !ParseCoords(Trim(text.substr(at + 4)), entry.ReplacesAt))
+        if (at == std::string::npos || !ParseCoords(Trim(text.substr(at + 4)), entry.HideAt))
             return false;
 
-        entry.Replaces.clear();
+        entry.Hide.clear();
         for (const auto& model : Split(text.substr(0, at), '|'))
         {
             if (model.empty())
                 return false;
 
-            entry.Replaces.push_back(Joaat(model));
+            entry.Hide.push_back(Joaat(model));
         }
 
-        return !entry.Replaces.empty();
+        return !entry.Hide.empty();
     }
 
     bool ParseKey(const std::string& text, KeyCombo& combo)
@@ -377,9 +381,9 @@ Replaces = prop_arcade_01 at -1073.395, -242.510, 43.958
             {
                 valid = hasHeading = ParseFloat(line.Value, entry.Heading);
             }
-            else if (key == "replaces")
+            else if (key == "hide" || key == "replaces") // "Replaces" is the older name
             {
-                valid = ParseReplaces(line.Value, entry);
+                valid = ParseHide(line.Value, entry);
             }
             else if (key == "fixed")
             {
@@ -502,7 +506,7 @@ CabinetConfig LoadCabinetConfig()
     return config;
 }
 
-bool AppendSpot(const CabinetEntry& entry, const char* replacesModel, std::string& name)
+bool AppendSpot(const CabinetEntry& entry, std::string& name)
 {
     // Names already in the file, including entries that were left out.
     std::set<std::string> names;
@@ -523,9 +527,7 @@ bool AppendSpot(const CabinetEntry& entry, const char* replacesModel, std::strin
 
     auto text = std::format("\n[{}]\n; Type a game after \"Game =\", save, then press the reload key.\nGame     =\nPosition = {:.3f}, {:.3f}, {:.3f}\nHeading  = {:.1f}\n",
         name, entry.Position.x, entry.Position.y, entry.Position.z, entry.Heading);
-    if (replacesModel)
-        text += std::format("Replaces = {} at {:.3f}, {:.3f}, {:.3f}\n", replacesModel, entry.ReplacesAt.x, entry.ReplacesAt.y, entry.ReplacesAt.z);
-    else if (entry.Room)
+    if (entry.Room)
         text += std::format("Room     = 0x{:08X}\n", entry.Room);
 
     std::ofstream file(CONFIG_FILE, std::ios::app);
@@ -537,7 +539,6 @@ bool AppendSpot(const CabinetEntry& entry, const char* replacesModel, std::strin
         return false;
     }
 
-    LOGF("Added [%s] to %s at %.3f, %.3f, %.3f, heading %.1f%s%s.", name.c_str(), CONFIG_FILE, entry.Position.x, entry.Position.y, entry.Position.z, entry.Heading,
-        replacesModel ? ", next to " : "", replacesModel ? replacesModel : "");
+    LOGF("Added [%s] to %s at %.3f, %.3f, %.3f, heading %.1f, room 0x%08X.", name.c_str(), CONFIG_FILE, entry.Position.x, entry.Position.y, entry.Position.z, entry.Heading, entry.Room);
     return true;
 }

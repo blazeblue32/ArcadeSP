@@ -75,6 +75,11 @@ namespace
     constexpr float STOP_DISTANCE = 80.0f;
     constexpr float GROUP_RADIUS = 100.0f; // cabinets this close to each other share one manager
     constexpr float MATCH_RADIUS = 0.45f;  // old machines can be under 1 m apart
+    constexpr float TOUCH = 0.1f;          // machines overlapping by less than this are only touching
+    constexpr float MIN_SHARED_HEIGHT = 0.2f;
+    constexpr int MAX_OBJECTS = 8192;
+    constexpr float DEGREES = 0.0174532925f;
+    constexpr float QUARTER_TURN = 1.570796327f;
     constexpr float SEARCH_RADIUS = 1.5f;  // a machine's middle can be well above its origin
     constexpr float AT_CABINET_DISTANCE = 2.5f;
     constexpr int LOAD_TIMEOUT_MS = 10000;
@@ -88,10 +93,30 @@ namespace
     struct Found
     {
         int Entry = -1;
-        uint32_t OldModel = 0; // 0 if it replaces nothing, or the old machine can't be found as an object
+        uint32_t OldModel = 0; // the listed old machine; 0 if there is none, or it can't be found as an object
         Vector3 OldCoords{};
         Interior InteriorId = 0;
         Hash Room = 0;
+    };
+
+    // The space a model takes up: a rectangle seen from above, and a height range.
+    struct Footprint
+    {
+        float X = 0.0f;
+        float Y = 0.0f;
+        float HalfWidth = 0.0f;
+        float HalfDepth = 0.0f;
+        float Heading = 0.0f; // radians
+        float Bottom = 0.0f;
+        float Top = 0.0f;
+    };
+
+    // An old machine that has been hidden.
+    struct HiddenMachine
+    {
+        uint32_t Model = 0;
+        Vector3 At{};
+        float Radius = 0.0f;
     };
 
     // One cabinet of the running manager.
@@ -99,8 +124,9 @@ namespace
     {
         Found Where;
         Vector3 CabinetCoords{};
+        Footprint Area;
         Object Cabinet = 0;
-        bool OldHidden = false;
+        std::vector<HiddenMachine> Hidden;
         bool GameRunning = false;
     };
 
@@ -136,6 +162,7 @@ namespace
     bool g_Disabled = false;             // this game build isn't the one the offsets are for
     int g_NextSearchTime = 0;
     int g_NextLateCheck = 0;
+    int g_NextOverlapCheck = 0;
     bool g_PlaceKeyDown = false;
     bool g_ReloadKeyDown = false;
 
@@ -217,19 +244,34 @@ namespace
                 shown ? "showing the cabinet" : "not showing the cabinet until it is found");
     }
 
-    // Whether a listed cabinet can be shown now. Indoors, one that replaces a machine needs that machine
-    // to be loaded, which shows the interior is. Outdoors, or if the entry says the old machine is part of
-    // the scenery, it can be shown without: such machines can't be found as objects.
+    // Whether a listed cabinet can be shown now. One with a room needs its interior to be ready. Otherwise,
+    // indoors, one with a machine listed to hide needs that machine to be loaded, which shows the interior
+    // is. Outdoors, or if the entry says the machine is part of the scenery, it can be shown without: such
+    // machines can't be found as objects.
     bool TryFind(int index, Found& found)
     {
         const auto& entry = g_Config.Cabinets[index];
         found = {};
         found.Entry = index;
 
-        if (!entry.Replaces.empty())
+        if (!entry.Hide.empty())
+            found.OldCoords = entry.HideAt;
+
+        if (entry.Room)
         {
-            const auto& at = entry.ReplacesAt;
-            for (uint32_t model : entry.Replaces)
+            const Interior interior = INTERIOR::GET_INTERIOR_AT_COORDS(entry.Position.x, entry.Position.y, entry.Position.z + 0.5f);
+            if (!interior || !INTERIOR::IS_INTERIOR_READY(interior))
+                return false;
+
+            found.InteriorId = interior;
+            found.Room = entry.Room;
+            return true;
+        }
+
+        if (!entry.Hide.empty())
+        {
+            const auto& at = entry.HideAt;
+            for (uint32_t model : entry.Hide)
             {
                 const Object old = OBJECT::GET_CLOSEST_OBJECT_OF_TYPE(at.x, at.y, at.z, SEARCH_RADIUS, model, FALSE, FALSE, FALSE);
                 if (!ENTITY::DOES_ENTITY_EXIST(old))
@@ -249,19 +291,7 @@ namespace
             const Interior interior = INTERIOR::GET_INTERIOR_AT_COORDS(at.x, at.y, at.z + 0.5f);
             const bool shown = entry.Fixed || !interior;
             LogNotFound(index, interior, shown);
-
-            found.OldCoords = at;
             return shown;
-        }
-
-        if (entry.Room)
-        {
-            const Interior interior = INTERIOR::GET_INTERIOR_AT_COORDS(entry.Position.x, entry.Position.y, entry.Position.z + 0.5f);
-            if (!interior || !INTERIOR::IS_INTERIOR_READY(interior))
-                return false;
-
-            found.InteriorId = interior;
-            found.Room = entry.Room;
         }
 
         return true;
@@ -299,6 +329,44 @@ namespace
         return group;
     }
 
+    Footprint FootprintOf(uint32_t model, const Vector3& origin, float heading)
+    {
+        const auto shape = GetCabinetShape(model);
+        const float angle = heading * DEGREES;
+        const float sine = std::sin(angle);
+        const float cosine = std::cos(angle);
+
+        Footprint area;
+        area.X = origin.x + shape.CentreX * cosine - shape.CentreY * sine;
+        area.Y = origin.y + shape.CentreX * sine + shape.CentreY * cosine;
+        area.HalfWidth = shape.Width / 2.0f;
+        area.HalfDepth = shape.Depth / 2.0f;
+        area.Heading = angle;
+        area.Bottom = origin.z + shape.Bottom;
+        area.Top = area.Bottom + shape.Height;
+        return area;
+    }
+
+    // Whether two things take up some of the same space, by more than a touch. Seen from above they are
+    // rectangles, which are apart if there is a gap between them along the direction of one of their sides.
+    bool Overlaps(const Footprint& a, const Footprint& b)
+    {
+        if (std::min(a.Top, b.Top) - std::max(a.Bottom, b.Bottom) < MIN_SHARED_HEIGHT)
+            return false;
+
+        for (float angle : {a.Heading, a.Heading + QUARTER_TURN, b.Heading, b.Heading + QUARTER_TURN})
+        {
+            const auto reach = [angle](const Footprint& area) {
+                return area.HalfWidth * std::abs(std::cos(area.Heading - angle)) + area.HalfDepth * std::abs(std::sin(area.Heading - angle));
+            };
+
+            if (std::abs((b.X - a.X) * std::cos(angle) + (b.Y - a.Y) * std::sin(angle)) > reach(a) + reach(b) - TOUCH)
+                return false;
+        }
+
+        return true;
+    }
+
     // Works out where each model's origin goes. A cabinet whose model won't load is left out.
     void PrepareCabinets()
     {
@@ -313,6 +381,7 @@ namespace
             }
 
             slot->CabinetCoords = CabinetOrigin(GetCabinetShape(entry.Game->Model), entry.Position, entry.Heading);
+            slot->Area = FootprintOf(entry.Game->Model, slot->CabinetCoords, entry.Heading);
             STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED(entry.Game->Model);
             ++slot;
         }
@@ -407,24 +476,95 @@ namespace
         return std::max(MATCH_RADIUS, std::abs(min.z + max.z) / 2.0f + 0.25f);
     }
 
-    // Hides or restores the machine a cabinet replaces. If it couldn't be found, this goes by the listed
-    // models at the listed spot.
-    void SetOldHidden(Slot& slot, bool hidden)
+    const char* OldMachineName(uint32_t model)
     {
-        const auto& at = slot.Where.OldCoords;
-        const auto models = slot.Where.OldModel ? std::vector<uint32_t>{slot.Where.OldModel} : EntryOf(slot).Replaces;
-
-        for (uint32_t model : models)
+        for (const auto& old : g_OldMachineModels)
         {
-            const float radius = HideRadius(model);
-            if (hidden)
-                ENTITY::CREATE_MODEL_HIDE(at.x, at.y, at.z, radius, model, TRUE);
-            else
-                ENTITY::REMOVE_MODEL_HIDE(at.x, at.y, at.z, radius, model, FALSE);
+            if (old.Model == model)
+                return old.Name;
         }
 
-        slot.OldHidden = hidden;
-        LOGF("[%s]: old machine %s, within %.2f m of %.3f, %.3f, %.3f.", EntryOf(slot).Name.c_str(), hidden ? "hidden" : "restored", HideRadius(models.front()), at.x, at.y, at.z);
+        return "a listed model";
+    }
+
+    // Whether a machine of this model standing here is already hidden for one of the cabinets.
+    bool IsHidden(uint32_t model, const Vector3& at)
+    {
+        return std::any_of(g_Slots.begin(), g_Slots.end(), [&](const Slot& slot) {
+            return std::any_of(slot.Hidden.begin(), slot.Hidden.end(), [&](const HiddenMachine& hidden) {
+                return hidden.Model == model && Distance(hidden.At, at) < MATCH_RADIUS;
+            });
+        });
+    }
+
+    void HideMachine(Slot& slot, uint32_t model, const Vector3& at, const char* why)
+    {
+        const HiddenMachine hidden{model, at, HideRadius(model)};
+        ENTITY::CREATE_MODEL_HIDE(at.x, at.y, at.z, hidden.Radius, model, TRUE);
+        slot.Hidden.push_back(hidden);
+        LOGF("[%s]: hiding %s within %.2f m of %.3f, %.3f, %.3f (%s).", EntryOf(slot).Name.c_str(), OldMachineName(model), hidden.Radius, at.x, at.y, at.z, why);
+    }
+
+    // The machine listed to be hidden. If it couldn't be found, this goes by the listed models at the
+    // listed spot.
+    void HideListedMachine(Slot& slot)
+    {
+        const auto& entry = EntryOf(slot);
+        if (entry.Hide.empty())
+            return;
+
+        if (slot.Where.OldModel)
+        {
+            if (!IsHidden(slot.Where.OldModel, slot.Where.OldCoords))
+                HideMachine(slot, slot.Where.OldModel, slot.Where.OldCoords, "listed, found as an object");
+            return;
+        }
+
+        for (uint32_t model : entry.Hide)
+        {
+            if (!IsHidden(model, slot.Where.OldCoords))
+                HideMachine(slot, model, slot.Where.OldCoords, "listed, not found as an object");
+        }
+    }
+
+    // Hides the old machines that stand where a cabinet now is. They load one by one, so this is repeated.
+    void HideOverlappingMachines()
+    {
+        static int objects[MAX_OBJECTS];
+        const int count = worldGetAllObjects(objects, MAX_OBJECTS);
+        for (int i = 0; i < count; i++)
+        {
+            const Object object = objects[i];
+            if (!ENTITY::DOES_ENTITY_EXIST(object))
+                continue;
+
+            const uint32_t model = ENTITY::GET_ENTITY_MODEL(object);
+            if (std::none_of(g_OldMachineModels.begin(), g_OldMachineModels.end(), [model](const OldMachineModel& old) { return old.Model == model; }))
+                continue;
+
+            const auto at = ENTITY::GET_ENTITY_COORDS(object, FALSE);
+            const auto area = FootprintOf(model, at, ENTITY::GET_ENTITY_HEADING(object));
+            for (auto& slot : g_Slots)
+            {
+                // Only once there is a cabinet to take its place.
+                if (!ENTITY::DOES_ENTITY_EXIST(slot.Cabinet) || !Overlaps(slot.Area, area) || IsHidden(model, at))
+                    continue;
+
+                HideMachine(slot, model, at, "under the cabinet");
+            }
+        }
+    }
+
+    void RestoreHidden(Slot& slot)
+    {
+        if (slot.Hidden.empty())
+            return;
+
+        for (const auto& hidden : slot.Hidden)
+            ENTITY::REMOVE_MODEL_HIDE(hidden.At.x, hidden.At.y, hidden.At.z, hidden.Radius, hidden.Model, FALSE);
+
+        LOGF("[%s]: restored %d hidden machine(s).", EntryOf(slot).Name.c_str(), static_cast<int>(slot.Hidden.size()));
+        slot.Hidden.clear();
     }
 
     // Removes everything this file added to the world and the game, once the manager has gone.
@@ -443,8 +583,7 @@ namespace
                 OBJECT::DELETE_OBJECT(&slot.Cabinet);
             }
 
-            if (slot.OldHidden)
-                SetOldHidden(slot, false);
+            RestoreHidden(slot);
         }
 
         RestoreLookup();
@@ -617,14 +756,19 @@ namespace
             if (slot.Where.InteriorId)
                 INTERIOR::FORCE_ROOM_FOR_ENTITY(cabinet, slot.Where.InteriorId, slot.Where.Room);
 
-            // Only hide the old machine once there is a cabinet to take its place.
-            if (!entry.Replaces.empty() && !slot.OldHidden)
-                SetOldHidden(slot, true);
+            // Only hide old machines once there is a cabinet to take their place.
+            HideListedMachine(slot);
+            g_NextOverlapCheck = 0;
 
             const auto coords = ENTITY::GET_ENTITY_COORDS(cabinet, FALSE);
-            LOGF("[%s]: %s cabinet created (slot %d) at %.3f, %.3f, %.3f, heading %.1f, interior %d%s.", entry.Name.c_str(), entry.Game->Name, i, coords.x, coords.y, coords.z,
-                ENTITY::GET_ENTITY_HEADING(cabinet), slot.Where.InteriorId,
-                !slot.OldHidden ? "" : slot.Where.OldModel ? "; old machine hidden" : "; old machine not found as an object, hiding its model at the spot");
+            LOGF("[%s]: %s cabinet created (slot %d) at %.3f, %.3f, %.3f, heading %.1f, interior %d.", entry.Name.c_str(), entry.Game->Name, i, coords.x, coords.y, coords.z,
+                ENTITY::GET_ENTITY_HEADING(cabinet), slot.Where.InteriorId);
+        }
+
+        if (MISC::GET_GAME_TIMER() >= g_NextOverlapCheck)
+        {
+            g_NextOverlapCheck = MISC::GET_GAME_TIMER() + LATE_CHECK_MS;
+            HideOverlappingMachines();
         }
 
         const int nearSlot = static_cast<int>(*PlayerGpbd(GPBD_NEAR_SLOT));
@@ -800,12 +944,12 @@ namespace
 
     void UpdatePlacing()
     {
-        PlacementResult placed;
-        if (UpdatePlacement(g_Config, placed) != ePlacement::ACCEPTED)
+        CabinetEntry placed;
+        if (UpdatePlacement(placed) != ePlacement::ACCEPTED)
             return;
 
         std::string name;
-        if (AppendSpot(placed.Entry, placed.ReplacesModel, name))
+        if (AppendSpot(placed, name))
             Notify(std::format("ArcadeSP: saved [{}] to ArcadeSP-cabinets.ini.", name).c_str());
         else
             Notify("ArcadeSP: could not save the spot, see ArcadeSP.log.");

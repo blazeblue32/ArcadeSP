@@ -12,6 +12,7 @@ struct CabinetShape
 {
     float Width = 0.0f;
     float Depth = 0.0f;
+    float Height = 0.0f;
     float CentreX = 0.0f;
     float CentreY = 0.0f;
     float Bottom = 0.0f;
@@ -31,16 +32,11 @@ enum class ePlacement
     CANCELLED
 };
 
-struct PlacementResult
-{
-    CabinetEntry Entry; // with no game
-    const char* ReplacesModel = nullptr; // set if the spot is where an old machine is
-};
-
 bool StartPlacement();
 
-// Call every frame, whether or not a placement is in progress. result is filled in when ACCEPTED.
-ePlacement UpdatePlacement(const CabinetConfig& config, PlacementResult& result);
+// Call every frame, whether or not a placement is in progress. result, an entry with no game, is filled
+// in when ACCEPTED.
+ePlacement UpdatePlacement(CabinetEntry& result);
 
 bool IsPlacing();
 void CancelPlacement();

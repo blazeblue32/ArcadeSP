@@ -29,10 +29,10 @@ struct CabinetEntry
     const CabinetGame* Game = nullptr;
     Vector3 Position{}; // the middle of the cabinet's base, on the floor
     float Heading = 0.0f;
-    std::vector<uint32_t> Replaces; // models of the old machine; empty if there is none
-    Vector3 ReplacesAt{};
-    bool Fixed = false; // the old machine is part of the scenery, so don't wait to find it
-    uint32_t Room = 0; // interior room, only for cabinets that replace nothing
+    std::vector<uint32_t> Hide; // possible models of a listed old machine to hide; empty if there is none
+    Vector3 HideAt{};
+    bool Fixed = false; // the listed machine is part of the scenery, so don't wait to find it
+    uint32_t Room = 0; // interior room, for cabinets indoors
 };
 
 struct CabinetConfig
@@ -52,7 +52,7 @@ struct CabinetConfig
     }
 };
 
-// A decorative machine the spot key recognises.
+// A decorative machine, hidden when a cabinet overlaps it.
 struct OldMachineModel
 {
     const char* Name;
@@ -67,6 +67,6 @@ bool IsModelOfGame(const CabinetGame& game, uint32_t model);
 // Reads the config file, writing the default one first if there is none.
 CabinetConfig LoadCabinetConfig();
 
-// Adds an empty spot to the end of the config file, leaving the rest of the file alone. replacesModel is
-// the old machine's model name, or nullptr. Sets name to the new section's. False if it can't be written.
-bool AppendSpot(const CabinetEntry& entry, const char* replacesModel, std::string& name);
+// Adds an empty spot to the end of the config file, leaving the rest of the file alone. Sets name to the
+// new section's. False if it can't be written.
+bool AppendSpot(const CabinetEntry& entry, std::string& name);
