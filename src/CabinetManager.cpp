@@ -62,6 +62,7 @@ namespace
     struct Running
     {
         CabinetSite Site;
+        int Index = 0;    // its place in the list Start was given
         Vector3 Origin{}; // where the model's origin goes
         int Slot = 0;     // its first slot
         Object Cabinet = 0;
@@ -78,6 +79,13 @@ namespace
     std::vector<Running> g_Cabinets;
     std::vector<MadeObject> g_Made;
     bool g_Available = true;
+
+    struct
+    {
+        bool Written = false;
+        std::array<eArcadeSaveSlot, MANAGER_SLOTS> Ours{};
+        std::array<UINT64, MANAGER_SLOTS> Before{}; // put back once the manager has gone
+    } g_SlotList;
 
     struct
     {
@@ -229,6 +237,38 @@ namespace
         LOGF("The manager made %d object(s): %d left behind and removed, %d that could not be removed.", static_cast<int>(g_Made.size()), removed, stuck);
     }
 
+    // The arcades write which machine is in each slot before starting the manager, so do the same, keeping
+    // what was there.
+    void SetSlotList()
+    {
+        std::vector<const CabinetGame*> games;
+        std::vector<int> first;
+        for (const auto& cabinet : g_Cabinets)
+        {
+            games.push_back(cabinet.Site.Game);
+            first.push_back(cabinet.Slot);
+        }
+
+        g_SlotList.Ours = SlotList(games, first);
+        for (int i = 0; i < MANAGER_SLOTS; i++)
+            g_SlotList.Before[i] = GameGlobals::CabinetSaveSlot(i);
+
+        g_SlotList.Written = true;
+        GameGlobals::WriteSlotList(g_SlotList.Ours);
+    }
+
+    void RestoreSlotList()
+    {
+        if (!g_SlotList.Written)
+            return;
+
+        for (int i = 0; i < MANAGER_SLOTS; i++)
+            GameGlobals::CabinetSaveSlot(i) = g_SlotList.Before[i];
+
+        g_SlotList.Written = false;
+        LOG("Restored the games' slot list.");
+    }
+
     // Undoes everything starting the manager changed, once it has gone or if it never ran.
     void CleanUp()
     {
@@ -236,6 +276,7 @@ namespace
         if (g_Manager.ThreadId)
             RemoveLeftObjects();
 
+        RestoreSlotList();
         RestoreLookup();
         g_Cabinets.clear();
         g_Made.clear();
@@ -247,8 +288,9 @@ namespace
     {
         std::vector<Running> loaded;
         std::vector<const CabinetGame*> games;
-        for (const auto& site : sites)
+        for (size_t index = 0; index < sites.size(); index++)
         {
+            const auto& site = sites[index];
             if (!LoadCabinetModel(site.Game->Model))
             {
                 LOGF("[%s]: the %s cabinet model did not load, leaving it out.", site.Name.c_str(), site.Game->Name);
@@ -257,6 +299,7 @@ namespace
 
             Running cabinet;
             cabinet.Site = site;
+            cabinet.Index = static_cast<int>(index);
             cabinet.Origin = CabinetOrigin(GetCabinetShape(site.Game->Model), site.Position, site.Heading);
             STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED(site.Game->Model);
             loaded.push_back(cabinet);
@@ -391,6 +434,7 @@ namespace CabinetManager
         }
 
         GameGlobals::CurrentProperty() = -1; // outside any property
+        SetSlotList();
 
         // The games come from the settings below, so make sure the manager isn't asked to re-read them.
         if (GameGlobals::CabManagerFlags() & GameGlobals::ACM_REFRESH)
@@ -430,7 +474,7 @@ namespace CabinetManager
         LOGF("Cabinet manager started, thread %d, with %d cabinet(s).", g_Manager.ThreadId, static_cast<int>(g_Cabinets.size()));
         for (const auto& cabinet : g_Cabinets)
         {
-            LOGF("Slot %d: [%s], %s%s.", cabinet.Slot, cabinet.Site.Name.c_str(), cabinet.Site.Game->Name,
+            LOGF("Slot %d: [%s], %s, listed as %d%s.", cabinet.Slot, cabinet.Site.Name.c_str(), cabinet.Site.Game->Name, static_cast<int>(g_SlotList.Ours[cabinet.Slot]),
                 cabinet.Site.Game->Slots > 1 ? ", and the next slot kept empty for it" : "");
         }
 
@@ -450,6 +494,7 @@ namespace CabinetManager
         }
 
         GameGlobals::CurrentProperty() = -1;
+        GameGlobals::WriteSlotList(g_SlotList.Ours);
 
         auto statics = ManagerStatics();
         if (!statics)
@@ -511,6 +556,18 @@ namespace CabinetManager
     bool IsRunning()
     {
         return g_Manager.ThreadId != 0;
+    }
+
+    std::vector<ShownCabinet> Shown()
+    {
+        std::vector<ShownCabinet> shown;
+        for (const auto& cabinet : g_Cabinets)
+        {
+            if (cabinet.Cabinet && ENTITY::DOES_ENTITY_EXIST(cabinet.Cabinet))
+                shown.push_back({cabinet.Index, cabinet.Origin});
+        }
+
+        return shown;
     }
 
     bool IsPlaying()

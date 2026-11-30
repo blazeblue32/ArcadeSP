@@ -19,9 +19,17 @@ struct CabinetEntry
 
 struct CabinetConfig
 {
+    bool MapIcons = true;
+    std::map<const CabinetGame*, int> Colours; // map icon colours chosen in the file
     std::vector<CabinetEntry> Cabinets;
     int Spots = 0;   // entries with no game yet
     int Skipped = 0; // entries with mistakes in them
+
+    int ColourOf(const CabinetGame* game) const
+    {
+        const auto found = Colours.find(game);
+        return found != Colours.end() ? found->second : game->Colour;
+    }
 };
 
 // Reads the config file, writing the default one first if there is none.

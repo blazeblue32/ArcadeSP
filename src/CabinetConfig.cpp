@@ -246,6 +246,35 @@ Hide     = prop_arcade_01 at -1073.395, -242.510, 43.958
         return sections;
     }
 
+    void ReadSettings(const Section& section, CabinetConfig& config)
+    {
+        for (const auto& line : section.Lines)
+        {
+            const auto key = Simplify(line.Key);
+            if (key == "placekey" || key == "reloadkey")
+                continue; // for features this build doesn't have yet
+
+            if (key != "mapicons" || !ParseBool(line.Value, config.MapIcons))
+                LOGF("Line %d: setting '%s = %s' is not understood, keeping the default.", line.Number, line.Key.c_str(), line.Value.c_str());
+        }
+    }
+
+    void ReadColours(const Section& section, CabinetConfig& config)
+    {
+        for (const auto& line : section.Lines)
+        {
+            const auto game = FindGame(line.Key);
+            int colour = 0;
+            const auto end = line.Value.data() + line.Value.size();
+            const auto result = std::from_chars(line.Value.data(), end, colour);
+
+            if (game && result.ec == std::errc() && result.ptr == end && colour >= 0)
+                config.Colours[game] = colour;
+            else
+                LOGF("Line %d: icon colour '%s = %s' is not understood.", line.Number, line.Key.c_str(), line.Value.c_str());
+        }
+    }
+
     // A cabinet with any mistake is left out, so it can't appear in the wrong place.
     void ReadCabinet(const Section& section, CabinetConfig& config)
     {
@@ -332,8 +361,11 @@ Hide     = prop_arcade_01 at -1073.395, -242.510, 43.958
         for (const auto& section : ReadSections(stream))
         {
             const auto name = Simplify(section.Name);
-            // [Settings] and [Icon colours] are for features this build doesn't have yet.
-            if (name != "settings" && name != "iconcolours" && name != "iconcolors")
+            if (name == "settings")
+                ReadSettings(section, config);
+            else if (name == "iconcolours" || name == "iconcolors")
+                ReadColours(section, config);
+            else
                 ReadCabinet(section, config);
         }
 

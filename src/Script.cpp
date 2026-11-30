@@ -246,8 +246,7 @@ void LaunchScript()
 
     GameGlobals::CurrentProperty() = 128 + g_Arcade.Location;
     *getGlobalPtr(g_ScriptData.Glb.GpbdFm.Index + (1 + (0 * g_ScriptData.Glb.GpbdFm.Size)) + g_ScriptData.Glb.GpbdFm.PropertyData + g_ScriptData.Glb.GpbdFm.ArcData + 0) = g_Arcade.Location + 1; // required for arcade_seating tv
-    for (int i = 0; i < 41; i++)
-        *getGlobalPtr(g_ScriptData.Glb.GpbdFm.Index + (1 + (0 * g_ScriptData.Glb.GpbdFm.Size)) + g_ScriptData.Glb.GpbdFm.PropertyData + g_ScriptData.Glb.GpbdFm.ArcCabSaveSlots + 1 + i) = static_cast<int64_t>(g_ArcadeSaveSlots[i]); // can be overriden by the management menu later
+    GameGlobals::WriteSlotList(g_ArcadeSaveSlots); // can be overriden by the management menu later
 
     int64_t arcArgs[5]{};
     arcArgs[0] = 128 + g_Arcade.Location; // no need to set the 4th field as the script doesn't even use it

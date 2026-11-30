@@ -10,6 +10,12 @@ namespace
     {
         return *getGlobalPtr(g_ScriptData.Glb.Gpbd.Index + 1 + offset);
     }
+
+    // The same again, for the data about the player's properties.
+    UINT64& PlayerPropertyData(int offset)
+    {
+        return *getGlobalPtr(g_ScriptData.Glb.GpbdFm.Index + 1 + g_ScriptData.Glb.GpbdFm.PropertyData + offset);
+    }
 }
 
 namespace GameGlobals
@@ -27,5 +33,16 @@ namespace GameGlobals
     UINT64& NearCabinetSlot()
     {
         return PlayerData(NEAR_CABINET_SLOT);
+    }
+
+    UINT64& CabinetSaveSlot(int slot)
+    {
+        return PlayerPropertyData(g_ScriptData.Glb.GpbdFm.ArcCabSaveSlots + 1 + slot); // after the array's size
+    }
+
+    void WriteSlotList(std::span<const eArcadeSaveSlot, MANAGER_SLOTS> list)
+    {
+        for (int i = 0; i < MANAGER_SLOTS; i++)
+            CabinetSaveSlot(i) = static_cast<int64_t>(list[i]);
     }
 }

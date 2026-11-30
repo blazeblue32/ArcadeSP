@@ -8,8 +8,6 @@
 // in memory, with one that reads the positions this writes into its variables. Stopping it removes
 // everything it made.
 
-constexpr int MANAGER_SLOTS = 41;
-
 // A cabinet for the manager to run.
 struct CabinetSite
 {
@@ -19,6 +17,13 @@ struct CabinetSite
     float Heading = 0.0f;
     Interior InteriorId = 0; // for cabinets indoors
     Hash Room = 0;
+};
+
+// A cabinet the manager has put in the world.
+struct ShownCabinet
+{
+    int Site = 0; // its place in the list Start was given
+    Vector3 Origin{}; // where its model's origin was put
 };
 
 namespace CabinetManager
@@ -33,6 +38,9 @@ namespace CabinetManager
     void Stop(const char* reason);
 
     bool IsRunning();
+
+    // The cabinets that are in the world now.
+    std::vector<ShownCabinet> Shown();
 
     // Whether a game is being played.
     bool IsPlaying();

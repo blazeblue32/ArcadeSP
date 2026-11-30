@@ -1,6 +1,7 @@
 #include "StreetCabinets.hpp"
 #include "CabinetConfig.hpp"
 #include "CabinetManager.hpp"
+#include "OldMachines.hpp"
 #include <natives.h>
 #include <algorithm>
 #include <cmath>
@@ -22,6 +23,8 @@ namespace
     struct Found
     {
         int Entry = -1;
+        uint32_t OldModel = 0; // the listed old machine; 0 if there is none, or it can't be found as an object
+        Vector3 OldCoords{};
         Interior InteriorId = 0;
         Hash Room = 0;
     };
@@ -29,7 +32,10 @@ namespace
     CabinetConfig g_Config;
     bool g_ConfigLoaded = false;
 
-    std::vector<int> g_Running;    // the entries the manager is running
+    std::vector<Found> g_Running;  // what the manager was started with, in the same order
+    std::vector<Blip> g_Blips;
+    size_t g_ShownCount = 0;
+    int g_NextHideCheck = 0;
     std::vector<int> g_Candidate;  // the group about to be started
     int g_CandidateSince = 0;
     Vector3 g_Anchor{};            // the cabinet the running group was gathered around
@@ -52,10 +58,35 @@ namespace
     float DistanceFromRunning()
     {
         float nearest = 100000.0f;
-        for (int i : g_Running)
-            nearest = std::min(nearest, DistanceFromPlayer(g_Config.Cabinets[i].Position));
+        for (const auto& found : g_Running)
+            nearest = std::min(nearest, DistanceFromPlayer(g_Config.Cabinets[found.Entry].Position));
 
         return nearest;
+    }
+
+    // A map icon on every listed cabinet, coloured by game.
+    void UpdateBlips()
+    {
+        if (!g_Config.MapIcons)
+            return;
+
+        g_Blips.resize(g_Config.Cabinets.size());
+        for (size_t i = 0; i < g_Config.Cabinets.size(); i++)
+        {
+            auto& blip = g_Blips[i];
+            if (HUD::DOES_BLIP_EXIST(blip))
+                continue;
+
+            const auto& entry = g_Config.Cabinets[i];
+            blip = HUD::ADD_BLIP_FOR_COORD(entry.Position.x, entry.Position.y, entry.Position.z);
+            HUD::SET_BLIP_SPRITE(blip, 1);
+            HUD::SET_BLIP_COLOUR(blip, g_Config.ColourOf(entry.Game));
+            HUD::SET_BLIP_SCALE(blip, 0.8f);
+            HUD::SET_BLIP_AS_SHORT_RANGE(blip, FALSE);
+            HUD::BEGIN_TEXT_COMMAND_SET_BLIP_NAME("STRING");
+            HUD::ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME(entry.Game->Name);
+            HUD::END_TEXT_COMMAND_SET_BLIP_NAME(blip);
+        }
     }
 
     // Logs, once per visit for each outcome, what happens to a cabinet whose old machine isn't found.
@@ -75,6 +106,9 @@ namespace
         const auto& entry = g_Config.Cabinets[index];
         found = {};
         found.Entry = index;
+
+        if (!entry.Hide.empty())
+            found.OldCoords = entry.HideAt;
 
         if (entry.Room)
         {
@@ -101,6 +135,8 @@ namespace
             if (std::hypot(coords.x - at.x, coords.y - at.y) >= MATCH_RADIUS || std::abs(coords.z - at.z) >= MATCH_RADIUS)
                 continue;
 
+            found.OldModel = model;
+            found.OldCoords = coords;
             found.InteriorId = INTERIOR::GET_INTERIOR_FROM_ENTITY(old);
             found.Room = INTERIOR::GET_ROOM_KEY_FROM_ENTITY(old);
             return true;
@@ -158,6 +194,45 @@ namespace
         g_NotFoundLogged.clear();
     }
 
+    void StopRunning(const char* reason)
+    {
+        CabinetManager::Stop(reason);
+        OldMachines::Restore();
+    }
+
+    // Hides the old machines whose places the cabinets now showing take: only once there is a cabinet to
+    // see instead, straight away for a new one, and again from time to time as old ones load.
+    void HideOldMachines()
+    {
+        const auto shown = CabinetManager::Shown();
+        if (shown.size() == g_ShownCount && MISC::GET_GAME_TIMER() < g_NextHideCheck)
+            return;
+        g_ShownCount = shown.size();
+        g_NextHideCheck = MISC::GET_GAME_TIMER() + LATE_CHECK_MS;
+
+        std::vector<OldMachines::Cabinet> cabinets;
+        for (const auto& cabinet : shown)
+        {
+            const auto& found = g_Running[cabinet.Site];
+            const auto& entry = g_Config.Cabinets[found.Entry];
+
+            // The listed machine. If it couldn't be found, this goes by the listed models at the listed spot.
+            if (found.OldModel)
+            {
+                OldMachines::Hide(entry.Name, found.OldModel, found.OldCoords, "listed, found as an object");
+            }
+            else
+            {
+                for (uint32_t model : entry.Hide)
+                    OldMachines::Hide(entry.Name, model, found.OldCoords, "listed, not found as an object");
+            }
+
+            cabinets.push_back({entry.Name, OldMachines::FootprintOf(entry.Game->Model, cabinet.Origin, entry.Heading)});
+        }
+
+        OldMachines::HideOverlapped(cabinets);
+    }
+
     // Stops the manager to start it again with a cabinet that has become possible to show since.
     void CheckLateArrivals()
     {
@@ -171,20 +246,20 @@ namespace
             return;
 
         int slotsUsed = 0;
-        for (int i : g_Running)
-            slotsUsed += g_Config.Cabinets[i].Game->Slots;
+        for (const auto& found : g_Running)
+            slotsUsed += g_Config.Cabinets[found.Entry].Game->Slots;
 
         for (int i = 0; i < static_cast<int>(g_Config.Cabinets.size()); i++)
         {
             const auto& entry = g_Config.Cabinets[i];
-            const bool running = std::find(g_Running.begin(), g_Running.end(), i) != g_Running.end();
+            const bool running = std::any_of(g_Running.begin(), g_Running.end(), [i](const Found& other) { return other.Entry == i; });
             Found found;
             if (running || g_LateArrivals.contains(i) || slotsUsed + entry.Game->Slots > MANAGER_SLOTS || Distance(entry.Position, g_Anchor) > GROUP_RADIUS || !TryFind(i, found))
                 continue;
 
             g_LateArrivals.insert(i);
             LOGF("[%s] can be shown now.", entry.Name.c_str());
-            CabinetManager::Stop("restarting with more cabinets");
+            StopRunning("restarting with more cabinets");
             return;
         }
     }
@@ -227,9 +302,15 @@ namespace
 
         LOGF("Starting a group of %d cabinet(s).", static_cast<int>(sites.size()));
         if (CabinetManager::Start(sites))
-            g_Running = candidate;
+        {
+            g_Running = group;
+            g_ShownCount = 0;
+            g_NextHideCheck = 0;
+        }
         else
+        {
             g_WaitForPlayerToLeave = true;
+        }
     }
 }
 
@@ -244,10 +325,12 @@ void UpdateStreetCabinets(bool arcadeIdle)
         g_ConfigLoaded = true;
     }
 
+    UpdateBlips();
+
     // The arcades run the manager themselves, so ours has to be gone first.
     if (!arcadeIdle)
     {
-        CabinetManager::Stop("an arcade is being used");
+        StopRunning("an arcade is being used");
         ForgetVisit();
         return;
     }
@@ -258,15 +341,17 @@ void UpdateStreetCabinets(bool arcadeIdle)
     }
     else if (DistanceFromRunning() > STOP_DISTANCE)
     {
-        CabinetManager::Stop("the player left");
+        StopRunning("the player left");
         ForgetVisit();
     }
     else if (!CabinetManager::Update())
     {
+        OldMachines::Restore();
         g_WaitForPlayerToLeave = true;
     }
     else
     {
+        HideOldMachines();
         CheckLateArrivals();
     }
 }
