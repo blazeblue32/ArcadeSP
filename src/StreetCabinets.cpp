@@ -2,6 +2,7 @@
 #include "CabinetConfig.hpp"
 #include "CabinetManager.hpp"
 #include "CabinetPlacement.hpp"
+#include "HighScores.hpp"
 #include "Keyboard.hpp"
 #include "OldMachines.hpp"
 #include <natives.h>
@@ -343,6 +344,7 @@ namespace
 
         RemoveBlips();
         g_Config = LoadCabinetConfig();
+        HighScores::Reload();
         ForgetVisit();
         g_WaitForPlayerToLeave = false;
         g_NextSearchTime = 0;

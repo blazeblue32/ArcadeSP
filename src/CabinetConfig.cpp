@@ -1,6 +1,7 @@
 #include "CabinetConfig.hpp"
 #include <algorithm>
 #include <charconv>
+#include <cstring>
 #include <format>
 #include <set>
 #include <sstream>
@@ -36,6 +37,9 @@ namespace
 ;
 ; Street Crimes cabinets listed one after another take different colours.
 ; Racing cabinets need about 3 m of width, gun games about 2 m, the other video games under 1.1 m.
+;
+; High scores: each game has one table, shared by all its cabinets and starting with the game's own scores.
+; A table you change is added to this file as [High scores N], one place to a line.
 
 [Settings]
 MapIcons  = true
@@ -254,6 +258,93 @@ Hide     = prop_arcade_01 at -1073.395, -242.510, 43.958
         return true;
     }
 
+    // The letters of a score table name, in the order of the games' numbers for them.
+    constexpr const char* NAME_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+    // The number in a "[High scores N]" section's name, or -1 if it isn't one.
+    int ScoreBoardOf(const std::string& section)
+    {
+        const auto name = Simplify(section);
+        int board = -1;
+        if (!name.starts_with("highscores"))
+            return -1;
+
+        const auto start = name.data() + 10;
+        const auto end = name.data() + name.size();
+        const auto result = std::from_chars(start, end, board);
+        return start != end && result.ec == std::errc() && result.ptr == end ? board : -1;
+    }
+
+    // What the games' table numbers are, as a note in the file.
+    const char* BoardName(int board)
+    {
+        switch (board)
+        {
+        case 1: return "Invade and Persuade II";
+        case 2:
+        case 3:
+        case 4: return "Defender of the Faith, Monkey's Paradise or Penetrator";
+        case 5: return "Space Monkey 3";
+        case 6: return "Badlands Revenge II";
+        case 7: return "The Wizard's Ruin";
+        case 8: return "Race and Chase Street";
+        case 9: return "Race and Chase Bikes";
+        case 10: return "Race and Chase Trucks";
+        case 11: return "QUB3D";
+        case 12: return "Camhedz";
+        default: return "Another game";
+        }
+    }
+
+    // A name is three letters or digits, or # and a number for any other.
+    bool ParseName(const std::string& text, uint32_t& name)
+    {
+        if (text.starts_with("#"))
+        {
+            const auto end = text.data() + text.size();
+            const auto result = std::from_chars(text.data() + 1, end, name);
+            return text.size() > 1 && result.ec == std::errc() && result.ptr == end;
+        }
+
+        if (text.size() != 3)
+            return false;
+
+        name = 0;
+        for (int i = 0; i < 3; i++)
+        {
+            const char letter = text[i] >= 'a' && text[i] <= 'z' ? static_cast<char>(text[i] - 'a' + 'A') : text[i];
+            const char* found = letter ? std::strchr(NAME_LETTERS, letter) : nullptr;
+            if (!found)
+                return false;
+
+            name |= static_cast<uint32_t>(found - NAME_LETTERS) << (6 * i);
+        }
+
+        return true;
+    }
+
+    // "place = NAME score"
+    bool ReadScore(const std::string& key, const std::string& value, ScoreTable& table)
+    {
+        int place = 0;
+        const auto keyEnd = key.data() + key.size();
+        const auto placeResult = std::from_chars(key.data(), keyEnd, place);
+
+        std::istringstream words(value);
+        std::string name, score, more;
+        words >> name >> score;
+
+        ScoreEntry entry;
+        const auto scoreEnd = score.data() + score.size();
+        const auto scoreResult = std::from_chars(score.data(), scoreEnd, entry.Score);
+        if (placeResult.ec != std::errc() || placeResult.ptr != keyEnd || place < 1 || place > SCORE_PLACES || score.empty() || scoreResult.ec != std::errc() ||
+            scoreResult.ptr != scoreEnd || entry.Score < 0 || !ParseName(name, entry.Name) || (words >> more))
+            return false;
+
+        table[place - 1] = entry;
+        return true;
+    }
+
     struct Line
     {
         int Number;
@@ -434,7 +525,7 @@ Hide     = prop_arcade_01 at -1073.395, -242.510, 43.958
                 ReadSettings(section, config);
             else if (name == "iconcolours" || name == "iconcolors")
                 ReadColours(section, config);
-            else
+            else if (ScoreBoardOf(section.Name) < 0) // score tables are read on their own
                 ReadCabinet(section, config);
         }
 
@@ -470,6 +561,106 @@ CabinetConfig LoadCabinetConfig()
 
     LOGF("Loaded %d cabinet(s), %d empty spot(s), %d left out.", static_cast<int>(config.Cabinets.size()), config.Spots, config.Skipped);
     return config;
+}
+
+std::string ScoreText(const ScoreEntry& entry)
+{
+    std::string name;
+    for (int i = 0; i < 3; i++)
+    {
+        const uint32_t letter = (entry.Name >> (6 * i)) & 0x3F;
+        if (letter >= 36 || (entry.Name >> 18) != 0)
+        {
+            name = std::format("#{}", entry.Name);
+            break;
+        }
+
+        name += NAME_LETTERS[letter];
+    }
+
+    return std::format("{} {}", name, entry.Score);
+}
+
+std::map<int, ScoreTable> ReadScoreTables()
+{
+    std::map<int, ScoreTable> tables;
+    std::ifstream file(CONFIG_FILE);
+    if (!file)
+        return tables;
+
+    for (const auto& section : ReadSections(file))
+    {
+        const int board = ScoreBoardOf(section.Name);
+        if (board < 0)
+            continue;
+
+        for (const auto& line : section.Lines)
+        {
+            if (!ReadScore(line.Key, line.Value, tables[board]))
+                LOGF("Line %d, [%s]: '%s = %s' is not understood.", line.Number, section.Name.c_str(), line.Key.c_str(), line.Value.c_str());
+        }
+    }
+
+    return tables;
+}
+
+bool WriteScoreTable(int board, const ScoreTable& table)
+{
+    std::string content;
+    {
+        std::ifstream file(CONFIG_FILE, std::ios::binary);
+        if (!file)
+            return false;
+
+        content.assign(std::istreambuf_iterator<char>(file), {});
+    }
+
+    const std::string ending = content.find("\r\n") != std::string::npos ? "\r\n" : "\n";
+    const auto note = std::format("; {}", BoardName(board));
+
+    // Everything but this table's section. Comments someone has written inside it are kept.
+    std::string kept;
+    bool inTable = false;
+    for (size_t start = 0; start < content.size();)
+    {
+        const auto newline = content.find('\n', start);
+        const auto next = newline == std::string::npos ? content.size() : newline + 1;
+        const auto line = content.substr(start, next - start);
+        start = next;
+
+        auto text = line.starts_with("\xEF\xBB\xBF") ? line.substr(3) : line;
+        text = Trim(text);
+        const auto beforeComment = Trim(text.substr(0, text.find(';')));
+        if (!beforeComment.empty() && beforeComment.front() == '[' && beforeComment.back() == ']')
+            inTable = ScoreBoardOf(beforeComment) == board;
+
+        if (!inTable || ((text.starts_with(";") || text.starts_with("#")) && text != note))
+            kept += line;
+    }
+
+    while (!kept.empty() && (kept.back() == '\n' || kept.back() == '\r' || kept.back() == ' '))
+        kept.pop_back();
+
+    kept += ending + ending + std::format("[High scores {}]", board) + ending + note + ending;
+    for (int i = 0; i < SCORE_PLACES; i++)
+    {
+        if (table[i].Score > 0)
+            kept += std::format("{:<2} = {}", i + 1, ScoreText(table[i])) + ending;
+    }
+
+    // Written beside the file first, so that a failure can't leave it half written.
+    const std::string temporary = std::string(CONFIG_FILE) + ".new";
+    {
+        std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+        file << kept;
+        file.flush();
+        if (!file)
+            return false;
+    }
+
+    std::error_code error;
+    std::filesystem::rename(temporary, CONFIG_FILE, error);
+    return !error;
 }
 
 bool AppendSpot(const CabinetEntry& entry, std::string& name)

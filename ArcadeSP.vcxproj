@@ -82,6 +82,7 @@
     <ClInclude Include="src\Common.hpp" />
     <ClInclude Include="src\Constants.hpp" />
     <ClInclude Include="src\Events.hpp" />
+    <ClInclude Include="src\HighScores.hpp" />
     <ClInclude Include="src\Hooks.hpp" />
     <ClInclude Include="src\Keyboard.hpp" />
     <ClInclude Include="src\Logger.hpp" />
@@ -111,6 +112,7 @@
       <PrecompiledHeader>Create</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="src\Events.cpp" />
+    <ClCompile Include="src\HighScores.cpp" />
     <ClCompile Include="src\Hooks.cpp" />
     <ClCompile Include="src\Keyboard.cpp" />
     <ClCompile Include="src\Main.cpp" />

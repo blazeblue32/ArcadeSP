@@ -42,6 +42,26 @@ struct CabinetConfig
     }
 };
 
+// A place in one of the games' score tables.
+struct ScoreEntry
+{
+    uint32_t Name = 0; // three letters or digits, six bits each, the first in the lowest
+    int Score = 0;     // 0 for a blank place
+};
+
+constexpr int SCORE_PLACES = 10;
+using ScoreTable = std::array<ScoreEntry, SCORE_PLACES>;
+
+// A place as the config file writes it, such as "ABC 5000".
+std::string ScoreText(const ScoreEntry& entry);
+
+// The score tables in the config file, by the games' number for each.
+std::map<int, ScoreTable> ReadScoreTables();
+
+// Puts a table in the config file in place of the one there, leaving the rest of the file as it is. False if
+// it can't be written.
+bool WriteScoreTable(int board, const ScoreTable& table);
+
 // Reads the config file, writing the default one first if there is none.
 CabinetConfig LoadCabinetConfig();
 
