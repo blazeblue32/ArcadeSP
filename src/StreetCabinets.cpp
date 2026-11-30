@@ -366,7 +366,8 @@ namespace
         return pressed;
     }
 
-    void UpdateKeys()
+    // The reload key works everywhere. Spots are only saved outside the arcades.
+    void UpdateKeys(bool outside)
     {
         const bool place = KeyPressed(g_Config.PlaceKey, g_PlaceKeyDown);
         const bool reload = KeyPressed(g_Config.ReloadKey, g_ReloadKeyDown);
@@ -379,7 +380,7 @@ namespace
             CancelPlacement();
             Reload();
         }
-        else if (place && !IsPlacing())
+        else if (place && outside && !IsPlacing())
         {
             LOG("Spot key pressed.");
             if (CabinetManager::IsPlaying())
@@ -415,6 +416,7 @@ void UpdateStreetCabinets(bool arcadeIdle)
     }
 
     UpdateBlips();
+    UpdateKeys(arcadeIdle);
 
     // The arcades run the manager themselves, so ours has to be gone first.
     if (!arcadeIdle)
@@ -425,7 +427,6 @@ void UpdateStreetCabinets(bool arcadeIdle)
         return;
     }
 
-    UpdateKeys();
     UpdatePlacing();
 
     // No cabinets appear while a spot is being chosen, so that the floor stays as it is.

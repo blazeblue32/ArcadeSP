@@ -40,8 +40,8 @@ namespace
 ; Racing cabinets need about 3 m of width, gun games about 2 m, the other video games under 1.1 m.
 ;
 ; High scores: each game has one table, shared by all its cabinets, in a section named [High scores N] with
-; one place to a line. Delete a section to reset that game: it is added back with the game's own scores.
-; The number after some Street Crimes names, as in JAX:1, is the character played.
+; one place to a line. Delete a section to reset that game: it is added back with the mod's starting scores.
+; The number after a Street Crimes name, as in JAX:1, picks the colour the name is shown in (0 to 3).
 
 [Settings]
 MapIcons  = true
@@ -527,7 +527,7 @@ Hide     = prop_arcade_01 at -1073.395, -242.510, 43.958
         for (int i = 0; i < SCORE_PLACES; i++)
         {
             if (table[i].Score > 0)
-                text += std::format("{:<2} = {}", i + 1, ScoreText(table[i])) + ending;
+                text += std::format("{:<2} = {}", i + 1, ScoreText(table[i], board == STREET_CRIMES_TABLE)) + ending;
         }
 
         return text;
@@ -555,7 +555,7 @@ CabinetConfig LoadCabinetConfig()
     return config;
 }
 
-std::string ScoreText(const ScoreEntry& entry)
+std::string ScoreText(const ScoreEntry& entry, bool writeZero)
 {
     std::string name;
     for (int i = 0; i < 3; i++)
@@ -568,7 +568,7 @@ std::string ScoreText(const ScoreEntry& entry)
     const uint32_t extra = entry.Name >> 18;
     if (name.size() != 3 || extra > 63)
         name = std::format("#{}", entry.Name);
-    else if (extra)
+    else if (extra || writeZero)
         name += std::format(":{}", extra);
 
     return std::format("{} {}", name, entry.Score);

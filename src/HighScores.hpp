@@ -5,7 +5,7 @@
 // The cabinet games' score tables, in the arcades and out in the world: one for each game, whichever cabinet
 // is played. The games ask an online server for a table by its number, and send it every place they set.
 // This stands in for the server, keeping the tables in ArcadeSP-cabinets.ini. Every game has one there: a
-// missing one is put back with the game's own starting scores, so deleting one resets that game.
+// missing one is put back with the mod's starting scores, so deleting one resets that game.
 namespace HighScores
 {
     // Adds to the config file the table of every game that has none there.

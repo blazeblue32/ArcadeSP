@@ -53,8 +53,8 @@ constexpr int SCORE_PLACES = 10;
 using ScoreTable = std::array<ScoreEntry, SCORE_PLACES>;
 
 // A place as the config file writes it, such as "ABC 5000". A name can carry a number too, as in "ABC:2 50":
-// Street Crimes keeps the character played there.
-std::string ScoreText(const ScoreEntry& entry);
+// Street Crimes keeps the colour it shows the name in there. A number of 0 is only written if asked for.
+std::string ScoreText(const ScoreEntry& entry, bool writeZero = false);
 
 // Reads a place written like that. False, leaving the entry alone, if it isn't understood.
 bool ParseScoreText(const std::string& text, ScoreEntry& entry);

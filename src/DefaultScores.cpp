@@ -8,48 +8,49 @@ namespace
         std::array<const char*, SCORE_PLACES> Places; // as the config file writes them
     };
 
-    // As in each cabinet game's script, in the order of the games' numbers for their tables. (The arcades'
-    // score screens carry other scores for Badlands Revenge II and other names for Camhedz.)
+    // The mod's own starting tables, in the order of the games' numbers for them. Each top score is a little
+    // under the game's own, with a gentle curve below it. Some initials are those developers put in the
+    // starting tables of real arcade games, among ordinary players' and a few jokes.
     constexpr std::array<Game, 13> GAMES = {{
-        {"Street Crimes", // 0
-         {"MAR 50", "JAX:1 48", "BUC:2 46", "DUS:3 44", "GSF 42",
-          "JMS:1 40", "POP:2 38", "LMC:3 36", "HSJ 34", "DST:1 32"}},
-        {"Invade and Persuade II", // 1
-         {"RON 2273775", "USA 2000000", "OIL 1900000", "RSR 1800000", "PRB 1700000",
-          "CLD 1600000", "FIB 1500000", "GAS 1400000", "ABC 1200000", "WMD 1000000"}},
-        {"Defender of the Faith", // 2
-         {"SPL 10000", "DGN 5000", "EPS 4000", "TEP 3000", "DRI 2000",
-          "STT 1000", "FES 500", "MDS 250", "RAE 250", "KIF 157"}},
-        {"Monkey's Paradise", // 3
-         {"SPL 500", "HEA 450", "DGN 400", "MON 350", "KEY 300",
-          "APE 250", "PAR 200", "CRO 150", "MDS 120", "HEL 100"}},
-        {"Penetrator", // 4
-         {"SPL 10000", "PEN 9000", "DGN 8000", "TOR 7000", "SCO 6000",
-          "EYE 5000", "RIM 4000", "JOB 3000", "MDS 2000", "STD 1000"}},
-        {"Space Monkey 3", // 5
-         {"SPL 57300", "PEN 50000", "DGN 45000", "TOR 35000", "SCO 30000",
-          "EYE 25000", "RIM 20000", "JOB 15000", "MDS 10000", "STD 5000"}},
-        {"Badlands Revenge II", // 6
-         {"SPL 50", "PEN 48", "DGN 46", "TOR 44", "SCO 42",
-          "EYE 40", "RIM 38", "JOB 36", "MDS 34", "STD 32"}},
-        {"The Wizard's Ruin", // 7
-         {"IAM 800000", "MIG 750000", "HTY 700000", "DEF 650000", "EAT 600000",
-          "THE 550000", "WIZ 500000", "ARD 400000", "DIA 300000", "RSN 200000"}},
-        {"Race and Chase Street", // 8
-         {"BAZ 325000", "SAB 300000", "DGN 275000", "EMD 250000", "SCO 225000",
-          "ALC 200000", "SMC 175000", "ATA 150000", "MDS 125000", "RSN 100000"}},
-        {"Race and Chase Bikes", // 9
-         {"BAZ 350000", "SAB 325000", "DGN 300000", "EMD 275000", "SCO 250000",
-          "ALC 225000", "SMC 200000", "ATA 175000", "MDS 150000", "RSN 125000"}},
-        {"Race and Chase Trucks", // 10
-         {"BAZ 250000", "SAB 225000", "DGN 200000", "EMD 175000", "SCO 150000",
-          "ALC 125000", "SMC 100000", "ATA 80000", "MDS 65000", "RSN 50000"}},
-        {"QUB3D", // 11
-         {"BAZ 10950", "GRG 10500", "ATA 9800", "STU 7240", "MDS 7070",
-          "HOW 5650", "NPT 5090", "BED 3420", "RUF 3150", "RSN 3100"}},
-        {"Camhedz", // 12
-         {"JEC 100000", "LSW 90000", "MAN 80000", "HNT 70000", "PIG 60000",
-          "BAZ 50000", "AGD 40000", "MKS 30000", "GFW 20000", "BRN 10000"}},
+        {"Street Crimes", // 0, developers from NARC
+         {"BLS:1 49", "DJQ:0 45", "TJE:1 42", "WIZ:2 39", "FBI:0 37",
+          "GWS:1 35", "NJB:3 32", "YLM:3 31", "GLC:0 29", "KEB:0 28"}},
+        {"Invade and Persuade II", // 1, developers from Defender
+         {"USA 2218275", "PGD 2062775", "ACD 1912800", "SEX 1788950", "DAN 1657875",
+          "RKT 1576500", "DRJ 1493100", "AMR 1392925", "CRB 1316525", "CBN 1276875"}},
+        {"Defender of the Faith", // 2, developers from Missile Command
+         {"CSW 9780", "JED 9080", "MJP 8380", "DRV 7860", "ACD 7290",
+          "ASS 6930", "AAA 6460", "KMA 6190", "BWT 5860", "DFT 5600"}},
+        {"Monkey's Paradise", // 3, developers from Millipede
+         {"MEC 490", "MTS 455", "JDM 425", "FXL 395", "FMC 370",
+          "KAT 345", "ACD 320", "DUG 305", "TOM 290", "EMV 280"}},
+        {"Penetrator", // 4, developers from Tempest
+         {"ZRB 9810", "TRB 8990", "EJD 8430", "HAN 7910", "SDL 7430",
+          "DJQ 6950", "AGN 6550", "NJB 6200", "TIT 5870", "DES 5590"}},
+        {"Space Monkey 3", // 5, developers from Gravitar
+         {"AJF 55950", "BRD 51750", "SNR 47850", "RDA 44600", "ACD 41950",
+          "IAN 39750", "ORR 37550", "BUM 35500", "TWC 33200", "FJR 31850"}},
+        {"Badlands Revenge II", // 6, developers from Turkey Shoot
+         {"CBN 980", "WPB 910", "ACD 840", "JIL 790", "CLS 730",
+          "RPS 700", "POO 650", "TLH 610", "ZOE 580", "SAW 570"}},
+        {"The Wizard's Ruin", // 7, developers from Venture
+         {"KMA 779400", "OBI 725700", "MCH 671700", "VIC 634300", "MCK 589200",
+          "ASS 556200", "LMK 516900", "HAI 492300", "OKB 461900", "MTS 442400"}},
+        {"Race and Chase Street", // 8, developers from Spy Hunter
+         {"CSW 317600", "DJQ 291835", "BFC 273545", "A55 255515", "MTS 237500",
+          "RML 224335", "MVH 209775", "ZAP 199240", "TFL 192575", "GLC 181730"}},
+        {"Race and Chase Bikes", // 9, developers from Spy Hunter
+         {"JON 343470", "JCK 317785", "SJH 296545", "BFC 274520", "JDM 259910",
+          "ACD 243430", "SJU 224780", "RJG 212615", "DAD 206385", "MTS 197885"}},
+        {"Race and Chase Trucks", // 10, developers from Battlezone
+         {"EMV 244845", "GJR 225435", "EGG 209570", "EDR 196315", "HAD 184230",
+          "DJQ 171895", "MAX 164190", "TWC 153050", "MTS 145275", "KDW 141300"}},
+        {"QUB3D", // 11, developers from Q*Bert
+         {"CBN 10680", "CJT 9860", "WBD 9250", "GAH 8630", "NAB 8040",
+          "POO 7570", "ACE 7150", "DDT 6690", "YLM 6470", "NJB 6200"}},
+        {"Camhedz", // 12, developers from Robotron 2084
+         {"DRV 98450", "CJM 90300", "ZUD 84100", "BKH 78200", "SUX 73700",
+          "DJQ 69650", "TLH 64950", "JRS 62050", "MVH 59250", "LED 55600"}},
     }};
 }
 
