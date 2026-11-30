@@ -689,6 +689,14 @@ namespace
         }
     }
 
+    // The claw crane doesn't ask for the player to be hidden, but needs it while its camera is in use.
+    bool IsClawCameraActive()
+    {
+        auto thread = rage::scrThread::GetThread("am_mp_arcade_claw_crane"_J);
+        auto stack = thread ? thread->Stack() : nullptr;
+        return stack && CAM::DOES_CAM_EXIST(stack[g_ScriptData.Stc.ArcClawCrane.ClawCraneData + g_ScriptData.Stc.ArcClawCrane.ClawCraneCamera].Int);
+    }
+
     bool IsGameRunning(const Slot& slot)
     {
         return SCRIPT::GET_NUMBER_OF_THREADS_RUNNING_THE_SCRIPT_WITH_THIS_HASH(EntryOf(slot).Game->Script) > 0;
@@ -785,7 +793,7 @@ namespace
 
         // As inside the arcades: the manager asks for the player to be hidden during some games, and the
         // way it does that doesn't work in single player.
-        const bool hidePlayer = (*getGlobalPtr(g_ScriptData.Glb.AcmData) & ACM_HIDE_PLAYER) != 0;
+        const bool hidePlayer = (*getGlobalPtr(g_ScriptData.Glb.AcmData) & ACM_HIDE_PLAYER) != 0 || IsClawCameraActive();
         if (hidePlayer || g_Manager.PlayerHidden)
             ENTITY::SET_ENTITY_VISIBLE(PLAYER::PLAYER_PED_ID(), !hidePlayer, FALSE);
         if (hidePlayer != g_Manager.PlayerHidden)

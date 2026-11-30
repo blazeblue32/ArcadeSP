@@ -447,6 +447,7 @@ void Run()
     switch (g_Arcade.State)
     {
     case Arcade::eState::IDLE:
+        FixNazarTalking(); // there can be a fortune teller out in the world too
         UpdateBlips();
         UpdateMarkers();
         UpdateEntry();

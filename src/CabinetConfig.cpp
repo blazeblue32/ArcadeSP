@@ -21,6 +21,10 @@ namespace
         {"Penetrator", 8, "ch_prop_arcade_penetrator_01a"_J, "degenatron_games"_J, 8},
         {"Invade and Persuade II", 9, "ch_prop_arcade_invade_01a"_J, "scroll_arcade_cabinet"_J, 30},
         {"Street Crimes", 10, "ch_prop_arcade_street_01a"_J, "grid_arcade_cabinet"_J, 40},
+        {"Fortune Teller", 11, "ch_prop_arcade_fortune_01a"_J, "am_mp_arcade_fortune_teller"_J, 7},
+        {"Kitty Claw", 12, "ch_prop_arcade_claw_01a"_J, "am_mp_arcade_claw_crane"_J, 48},
+        {"Love Professor", 13, "ch_prop_arcade_love_01a"_J, "am_mp_arcade_love_meter"_J, 41},
+        {"Axe of Fury", 14, "sum_prop_arcade_strength_01a"_J, "am_mp_arcade_strength_test"_J, 46},
         {"QUB3D", 15, "sum_prop_arcade_qub3d_01a"_J, "puzzle"_J, 3},
         {"Camhedz", 16, "tr_prop_tr_camhedz_01a"_J, "camhedz_arcade"_J, 0}
     };
@@ -33,7 +37,8 @@ namespace
 ;
 ;   Game     = Space Monkey 3, Badlands Revenge II, The Wizard's Ruin, Race and Chase Street,
 ;              Race and Chase Trucks, Race and Chase Bikes, Defender of the Faith, Monkey's Paradise,
-;              Penetrator, Invade and Persuade II, Street Crimes, QUB3D or Camhedz.
+;              Penetrator, Invade and Persuade II, Street Crimes, QUB3D, Camhedz, Fortune Teller,
+;              Kitty Claw, Love Professor or Axe of Fury. The last four are untested out here.
 ;              Leave it empty to keep a spot without putting a cabinet there.
 ;   Position = x, y, z    the middle of the cabinet's base, on the floor
 ;   Heading  = degrees    the direction you face when you stand in front of the cabinet
@@ -50,7 +55,7 @@ namespace
 ; of this file. Type a game after its "Game =", save, then press the reload key.
 ;
 ; Street Crimes cabinets listed one after another take different colours.
-; Racing cabinets need about 3 m of width, gun games about 2 m, the rest under 1.1 m.
+; Racing cabinets need about 3 m of width, gun games about 2 m, the other video games under 1.1 m.
 
 [Settings]
 MapIcons  = true
@@ -74,6 +79,10 @@ Invade and Persuade II = 30
 Street Crimes          = 40
 QUB3D                  = 3
 Camhedz                = 0
+Fortune Teller         = 7
+Kitty Claw             = 48
+Love Professor         = 41
+Axe of Fury            = 46
 
 [Del Perro Pier 1]
 Game     = QUB3D
