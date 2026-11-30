@@ -18,6 +18,7 @@
     <ClInclude Include="src\CabinetPlacement.hpp" />
     <ClInclude Include="src\Common.hpp" />
     <ClInclude Include="src\Constants.hpp" />
+    <ClInclude Include="src\DefaultScores.hpp" />
     <ClInclude Include="src\Events.hpp" />
     <ClInclude Include="src\HighScores.hpp" />
     <ClInclude Include="src\Hooks.hpp" />
@@ -60,6 +61,7 @@
     <ClCompile Include="src\OldMachines.cpp" />
     <ClCompile Include="src\CabinetPlacement.cpp" />
     <ClCompile Include="src\Common.cpp" />
+    <ClCompile Include="src\DefaultScores.cpp" />
     <ClCompile Include="src\Events.cpp" />
     <ClCompile Include="src\HighScores.cpp" />
     <ClCompile Include="src\Hooks.cpp" />

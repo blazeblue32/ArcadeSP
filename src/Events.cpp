@@ -44,7 +44,7 @@ void HandleTSE_457347143(int index)
             dataToSend[16 + i] = table[i].Score;
         }
 
-        LOGF("Score table %d was asked for: %s.", static_cast<int>(data.GameType), table[0].Score > 0 ? "sending the one held" : "none held, the game uses its own");
+        LOGF("Score table %d was asked for: first place %s.", static_cast<int>(data.GameType), ScoreText(table[0]).c_str());
 
         // Send the data back to whichever arcade script requested it
         SCRIPT::_SEND_TU_SCRIPT_EVENT_NEW(1, reinterpret_cast<Any*>(&dataToSend), 26, -1, -2031658982);

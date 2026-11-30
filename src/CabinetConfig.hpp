@@ -52,15 +52,20 @@ struct ScoreEntry
 constexpr int SCORE_PLACES = 10;
 using ScoreTable = std::array<ScoreEntry, SCORE_PLACES>;
 
-// A place as the config file writes it, such as "ABC 5000".
+// A place as the config file writes it, such as "ABC 5000". A name can carry a number too, as in "ABC:2 50":
+// Street Crimes keeps the character played there.
 std::string ScoreText(const ScoreEntry& entry);
 
-// The score tables in the config file, by the games' number for each.
-std::map<int, ScoreTable> ReadScoreTables();
+// Reads a place written like that. False, leaving the entry alone, if it isn't understood.
+bool ParseScoreText(const std::string& text, ScoreEntry& entry);
 
-// Puts a table in the config file in place of the one there, leaving the rest of the file as it is. False if
-// it can't be written.
-bool WriteScoreTable(int board, const ScoreTable& table);
+// Adds the score tables in the config file, by the games' number for each. False if there is a config file
+// but it can't be read.
+bool ReadScoreTables(std::map<int, ScoreTable>& tables);
+
+// Puts tables in the config file, each where it is now or else at the end, leaving the rest of the file as it
+// is. Writes the default config file first if there is none. False if it can't be written.
+bool WriteScoreTables(const std::map<int, ScoreTable>& tables);
 
 // Reads the config file, writing the default one first if there is none.
 CabinetConfig LoadCabinetConfig();

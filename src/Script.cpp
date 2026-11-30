@@ -3,6 +3,7 @@
 #include "Constants.hpp"
 #include "Events.hpp"
 #include "GameGlobals.hpp"
+#include "HighScores.hpp"
 #include "Hooks.hpp"
 #include "Keyboard.hpp"
 #include "Memory.hpp"
@@ -530,6 +531,7 @@ bool Init()
     }
 
     HideDoorProps();
+    HighScores::AddMissing();
 
     LOG("Script initialized successfully.");
     return true;

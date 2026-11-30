@@ -1,39 +1,58 @@
 #include "HighScores.hpp"
+#include "DefaultScores.hpp"
 
 namespace
 {
     constexpr int MAX_BOARD = 99;
 
-    struct Held
-    {
-        ScoreTable Table{};
-        bool Kept = false;    // the player's: it is in the config file, or is to be
-        bool Unsaved = false;
-    };
-
-    std::map<int, Held> g_Tables;
-    bool g_Read = false;
-
-    std::map<int, Held>& Tables()
-    {
-        if (!g_Read)
-        {
-            g_Read = true;
-            for (const auto& [board, table] : ReadScoreTables())
-                g_Tables[board] = {table, true, false};
-        }
-
-        return g_Tables;
-    }
+    std::map<int, ScoreTable> g_Changed; // tables changed since the last save
 }
 
 namespace HighScores
 {
+    void AddMissing()
+    {
+        std::map<int, ScoreTable> held;
+        if (!ReadScoreTables(held))
+        {
+            LOG("Could not read the config file to check its score tables.");
+            return;
+        }
+
+        auto missing = DefaultScoreTables();
+        std::erase_if(missing, [&](const auto& table) { return held.contains(table.first); });
+        if (missing.empty())
+            return;
+
+        const int count = static_cast<int>(missing.size());
+        if (WriteScoreTables(missing))
+            LOGF("Added the starting scores of %d game(s) to the config file.", count);
+        else
+            LOGF("Could not add the starting scores of %d game(s) to the config file.", count);
+    }
+
     ScoreTable Table(int board)
     {
-        const auto& tables = Tables();
-        const auto held = tables.find(board);
-        return held != tables.end() ? held->second.Table : ScoreTable{};
+        if (const auto changed = g_Changed.find(board); changed != g_Changed.end())
+            return changed->second;
+
+        std::map<int, ScoreTable> held;
+        const bool readable = ReadScoreTables(held);
+        if (const auto found = held.find(board); found != held.end())
+            return found->second;
+
+        const auto defaults = DefaultScoreTables();
+        const auto found = defaults.find(board);
+        if (found == defaults.end())
+            return {}; // blank, which the game fills with its own
+
+        // It has been taken out of the file, which resets it. A file that can't be read is left alone.
+        if (readable && WriteScoreTables({*found}))
+            LOGF("Score table %d, %s, was not in the config file: added its starting scores.", board, ScoreGameName(board));
+        else
+            LOGF("Score table %d, %s, could not be read from or added to the config file.", board, ScoreGameName(board));
+
+        return found->second;
     }
 
     void Set(int board, int place, uint32_t name, int score)
@@ -44,42 +63,30 @@ namespace HighScores
             return;
         }
 
-        auto& held = Tables()[board];
-        auto& entry = held.Table[place];
+        auto table = Table(board);
+        auto& entry = table[place];
         if (entry.Name == name && entry.Score == score)
             return;
 
-        // A game filling a blank table with its own scores isn't worth keeping. Changing a score that was
-        // already there is the player's doing.
-        if (entry.Score > 0 && !held.Kept)
-        {
-            held.Kept = true;
-            LOGF("Score table %d has been changed, so it will be kept.", board);
-        }
-
         entry = {name, score};
-        if (held.Kept)
-            held.Unsaved = true;
+        g_Changed[board] = table;
     }
 
     void Save()
     {
-        for (auto& [board, held] : g_Tables)
+        if (g_Changed.empty())
+            return;
+
+        const bool saved = WriteScoreTables(g_Changed);
+        for (const auto& [board, table] : g_Changed)
         {
-            if (!held.Unsaved)
-                continue;
-
-            held.Unsaved = false; // a failure is logged, and tried again at the next change
-            if (WriteScoreTable(board, held.Table))
-                LOGF("Saved score table %d: first place %s.", board, ScoreText(held.Table[0]).c_str());
+            // A failure isn't tried again: the game sends the whole table after its next new score.
+            if (saved)
+                LOGF("Saved score table %d, %s: first place %s.", board, ScoreGameName(board), ScoreText(table[0]).c_str());
             else
-                LOGF("Could not save score table %d.", board);
+                LOGF("Could not save score table %d, %s.", board, ScoreGameName(board));
         }
-    }
 
-    void Reload()
-    {
-        g_Tables.clear();
-        g_Read = false;
+        g_Changed.clear();
     }
 }

@@ -344,7 +344,7 @@ namespace
 
         RemoveBlips();
         g_Config = LoadCabinetConfig();
-        HighScores::Reload();
+        HighScores::AddMissing(); // a score table deleted from the file is reset
         ForgetVisit();
         g_WaitForPlayerToLeave = false;
         g_NextSearchTime = 0;
