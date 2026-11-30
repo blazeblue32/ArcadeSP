@@ -485,6 +485,17 @@ bool IsModelOfGame(const CabinetGame& game, uint32_t model)
     return model == game.Model;
 }
 
+const CabinetGame* GameOfModel(uint32_t model)
+{
+    for (const auto& game : GAMES)
+    {
+        if (IsModelOfGame(game, model))
+            return &game;
+    }
+
+    return nullptr;
+}
+
 CabinetConfig LoadCabinetConfig()
 {
     std::error_code error;

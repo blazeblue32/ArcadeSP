@@ -64,6 +64,9 @@ extern const std::vector<OldMachineModel> g_OldMachineModels;
 // Whether an object with this model is one of this game's cabinets.
 bool IsModelOfGame(const CabinetGame& game, uint32_t model);
 
+// The game whose cabinet this model is, or nullptr.
+const CabinetGame* GameOfModel(uint32_t model);
+
 // Reads the config file, writing the default one first if there is none.
 CabinetConfig LoadCabinetConfig();
 

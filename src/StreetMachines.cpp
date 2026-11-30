@@ -78,6 +78,8 @@ namespace
     constexpr float TOUCH = 0.1f;          // machines overlapping by less than this are only touching
     constexpr float MIN_SHARED_HEIGHT = 0.2f;
     constexpr int MAX_OBJECTS = 8192;
+    constexpr float NEARBY_RADIUS = 4.0f;  // cabinets and script objects this close to a listed one are logged
+    constexpr int MAX_LOGGED_OBJECTS = 40;
     constexpr float DEGREES = 0.0174532925f;
     constexpr float QUARTER_TURN = 1.570796327f;
     constexpr float SEARCH_RADIUS = 1.5f;  // a machine's middle can be well above its origin
@@ -567,6 +569,41 @@ namespace
         slot.Hidden.clear();
     }
 
+    // Logs the cabinets and script-created objects around the group's cabinets, whoever made them, to show
+    // what is really there.
+    void LogNearbyObjects(const char* when)
+    {
+        static int objects[MAX_OBJECTS];
+        const int count = worldGetAllObjects(objects, MAX_OBJECTS);
+        int logged = 0;
+        for (int i = 0; i < count && logged < MAX_LOGGED_OBJECTS; i++)
+        {
+            const Object object = objects[i];
+            if (!ENTITY::DOES_ENTITY_EXIST(object))
+                continue;
+
+            const auto at = ENTITY::GET_ENTITY_COORDS(object, FALSE);
+            const auto listed = std::find_if(g_Slots.begin(), g_Slots.end(), [&](const Slot& slot) { return Distance(EntryOf(slot).Position, at) < NEARBY_RADIUS; });
+            if (listed == g_Slots.end())
+                continue;
+
+            const uint32_t model = ENTITY::GET_ENTITY_MODEL(object);
+            const CabinetGame* game = GameOfModel(model);
+            if (!game && !ENTITY::IS_ENTITY_A_MISSION_ENTITY(object))
+                continue;
+
+            const auto owner = std::find_if(g_Slots.begin(), g_Slots.end(), [object](const Slot& slot) { return slot.Cabinet == object; });
+            const auto slotText = owner == g_Slots.end() ? std::string("not in a slot") : std::format("slot {}", owner - g_Slots.begin());
+            ScrHandle id = 0;
+            const char* script = ENTITY::GET_ENTITY_SCRIPT(object, &id);
+            LOGF("Near [%s], %s: object %d (%s), %s model 0x%08X at %.3f, %.3f, %.3f, heading %.1f, visible %d, script %s.", EntryOf(*listed).Name.c_str(), when, object,
+                slotText.c_str(), game ? game->Name : "other", model, at.x, at.y, at.z, ENTITY::GET_ENTITY_HEADING(object), ENTITY::IS_ENTITY_VISIBLE(object), script ? script : "none");
+            logged++;
+        }
+
+        LOGF("Listed %d object(s) near the cabinets, %s.", logged, when);
+    }
+
     // Removes everything this file added to the world and the game, once the manager has gone.
     void CleanUpGroup()
     {
@@ -585,6 +622,9 @@ namespace
 
             RestoreHidden(slot);
         }
+
+        if (g_Manager.ThreadId)
+            LogNearbyObjects("after the manager stopped");
 
         RestoreLookup();
         g_Slots.clear();
@@ -663,6 +703,8 @@ namespace
         for (int i = 0; i < NUM_SLOTS; i++)
             args[ARG_TYPES + 1 + i] = i < static_cast<int>(g_Slots.size()) ? EntryOf(g_Slots[i]).Game->Type : -1;
         args[ARG_PROPERTY_TYPE] = 0; // arcade
+
+        LogNearbyObjects("before the manager starts");
 
         g_Manager = {};
         g_Manager.ThreadId = BUILTIN::START_NEW_SCRIPT_WITH_NAME_HASH_AND_ARGS(CAB_MANAGER, reinterpret_cast<Any*>(&args[0]), ARG_COUNT, CAB_MANAGER_STACK_SIZE);
@@ -811,6 +853,7 @@ namespace
                 LOGF("After %d ms, [%s]: cabinet %d, exists %d, visible %d, %.1f m from the player.", SNAPSHOT_MS, EntryOf(slot).Name.c_str(), slot.Cabinet, exists,
                     exists && ENTITY::IS_ENTITY_VISIBLE(slot.Cabinet), DistanceFromPlayer(EntryOf(slot).Position));
             }
+            LogNearbyObjects("with the manager running");
         }
     }
 
