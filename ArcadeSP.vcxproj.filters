@@ -6,6 +6,13 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="src\CabinetConfig.hpp" />
+    <ClInclude Include="src\CabinetGames.hpp" />
+    <ClInclude Include="src\CabinetManager.hpp" />
+    <ClInclude Include="src\CabinetModel.hpp" />
+    <ClInclude Include="src\CabinetUpkeep.hpp" />
+    <ClInclude Include="src\GameGlobals.hpp" />
+    <ClInclude Include="src\StreetCabinets.hpp" />
     <ClInclude Include="src\Common.hpp" />
     <ClInclude Include="src\Constants.hpp" />
     <ClInclude Include="src\Events.hpp" />
@@ -39,6 +46,13 @@
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="src\CabinetConfig.cpp" />
+    <ClCompile Include="src\CabinetGames.cpp" />
+    <ClCompile Include="src\CabinetManager.cpp" />
+    <ClCompile Include="src\CabinetModel.cpp" />
+    <ClCompile Include="src\CabinetUpkeep.cpp" />
+    <ClCompile Include="src\GameGlobals.cpp" />
+    <ClCompile Include="src\StreetCabinets.cpp" />
     <ClCompile Include="src\Common.cpp" />
     <ClCompile Include="src\Events.cpp" />
     <ClCompile Include="src\Hooks.cpp" />

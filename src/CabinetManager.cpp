@@ -1,0 +1,525 @@
+#include "CabinetManager.hpp"
+#include "CabinetModel.hpp"
+#include "CabinetUpkeep.hpp"
+#include "GameGlobals.hpp"
+#include "rage/scrProgram.hpp"
+#include "rage/scrThread.hpp"
+#include "rage/scrValue.hpp"
+#include <natives.h>
+#include <algorithm>
+#include <cstring>
+
+namespace
+{
+    constexpr uint32_t CAB_MANAGER = "am_mp_arc_cab_manager"_J;
+    constexpr const char* CAB_MANAGER_NAME = "am_mp_arc_cab_manager";
+    constexpr int CAB_MANAGER_STACK_SIZE = 8344;
+
+    // The manager's settings, in the order am_mp_arcade passes them. Arrays start with their size.
+    constexpr int ARG_COUNT = 87;
+    constexpr int ARG_INSTANCE = 0;
+    constexpr int ARG_VARIANTS = 1;
+    constexpr int ARG_TYPES = 44;
+    constexpr int ARG_PROPERTY_TYPE = 86;
+
+    // The manager's static variables on Legacy 1.0.3889.0. Checked before anything is written.
+    constexpr int STC_CABS = 1336;
+    constexpr int CABS_HEADINGS = 157;
+    constexpr int CABS_COORDS = 199;
+    constexpr int CABS_STATE = 356;
+    constexpr int CABS_TYPES = 357;
+    constexpr int CABS_OBJECTS = 748;
+    constexpr int CABS_PROPERTY_TYPE = 1535;
+
+    // The start of the manager's position lookup: (property type, slot, cabinet type, out coords, out heading, flag).
+    constexpr const char* LOOKUP_PATTERN = "2D 06 09 00 00 2C ? ? ? 5D ? ? ? 39 08 38 08 70 57 ? ? 2E 06 00 38 00 65 08";
+    constexpr int LOOKUP_BODY = 5; // after the function's ENTER instruction
+
+    constexpr uint8_t Low(int value) { return static_cast<uint8_t>(value & 0xFF); }
+    constexpr uint8_t High(int value) { return static_cast<uint8_t>((value >> 8) & 0xFF); }
+    constexpr int STC_COORDS = STC_CABS + CABS_COORDS;
+    constexpr int STC_HEADINGS = STC_CABS + CABS_HEADINGS;
+
+    // Replacement body: if 0 <= slot < 41, copy that slot's position and heading from the manager's
+    // variables to the two outputs. Otherwise leave them alone, as the original does for unknown slots.
+    constexpr uint8_t LOOKUP_REPLACEMENT[] = {
+        0x38, 0x01, 0x71, 0x0B, 0x56, 0x1F, 0x00,                 // slot >= 0, else jump to the end
+        0x38, 0x01, 0x25, MANAGER_SLOTS, 0x0C, 0x56, 0x17, 0x00,  // slot < 41, else jump to the end
+        0x74, 0x38, 0x01, 0x4F, Low(STC_COORDS), High(STC_COORDS), 0x34, 0x03, 0x32, // read coords[slot]
+        0x74, 0x38, 0x03, 0x33,                                                      // write them out
+        0x38, 0x01, 0x4F, Low(STC_HEADINGS), High(STC_HEADINGS), 0x35, 0x01,         // read headings[slot]
+        0x38, 0x04, 0x30,                                                            // write it out
+        0x2E, 0x06, 0x00                                                             // return
+    };
+
+    constexpr int LOAD_TIMEOUT_MS = 10000;
+    constexpr int STOP_TIMEOUT_MS = 3000;
+    constexpr int TRACK_INTERVAL_MS = 1000;
+    constexpr float MADE_RADIUS = 10.0f; // everything the manager makes is this close to a cabinet
+    constexpr int MAX_OBJECTS = 8192;
+
+    // A cabinet the manager has been started with.
+    struct Running
+    {
+        CabinetSite Site;
+        Vector3 Origin{}; // where the model's origin goes
+        int Slot = 0;     // its first slot
+        Object Cabinet = 0;
+        bool GameRunning = false;
+    };
+
+    // An object the manager has made.
+    struct MadeObject
+    {
+        Object Handle = 0;
+        uint32_t Model = 0;
+    };
+
+    std::vector<Running> g_Cabinets;
+    std::vector<MadeObject> g_Made;
+    bool g_Available = true;
+
+    struct
+    {
+        int ThreadId = 0;
+        int State = -1;
+        int NearSlot = -1;
+        int NextTrackTime = 0;
+    } g_Manager;
+
+    struct
+    {
+        bool Applied = false;
+        uint32_t Address = 0;
+        uint8_t Original[sizeof(LOOKUP_REPLACEMENT)]{};
+    } g_Patch;
+
+    bool PatchLookup()
+    {
+        auto program = rage::scrProgram::GetProgram(CAB_MANAGER);
+        if (!program)
+            return false;
+
+        const auto function = program->ScanPattern(LOOKUP_PATTERN);
+        if (!function.has_value())
+            return false;
+
+        // Instructions must not cross one of the program's 16 KB code blocks.
+        const uint32_t address = function.value() + LOOKUP_BODY;
+        if ((address & 0x3FFF) + sizeof(LOOKUP_REPLACEMENT) > 0x4000 || address + sizeof(LOOKUP_REPLACEMENT) > program->m_CodeSize)
+            return false;
+
+        auto code = program->GetCode(address);
+        std::memcpy(g_Patch.Original, code, sizeof(LOOKUP_REPLACEMENT));
+        std::memcpy(code, LOOKUP_REPLACEMENT, sizeof(LOOKUP_REPLACEMENT));
+        g_Patch.Address = address;
+        g_Patch.Applied = true;
+
+        LOGF("Replaced the manager's position lookup at 0x%X.", function.value());
+        return true;
+    }
+
+    // The arcades need the original lookup, so put it back whenever our manager stops.
+    void RestoreLookup()
+    {
+        if (!g_Patch.Applied)
+            return;
+
+        g_Patch.Applied = false;
+
+        auto program = rage::scrProgram::GetProgram(CAB_MANAGER);
+        auto code = program ? program->GetCode(g_Patch.Address) : nullptr;
+        if (!code || std::memcmp(code, LOOKUP_REPLACEMENT, sizeof(LOOKUP_REPLACEMENT)) != 0)
+        {
+            LOG("The manager was unloaded, so its position lookup needs no restoring.");
+            return;
+        }
+
+        std::memcpy(code, g_Patch.Original, sizeof(LOOKUP_REPLACEMENT));
+        LOG("Restored the manager's position lookup.");
+    }
+
+    // Returns the manager's variables, or nullptr if they can't be reached.
+    rage::scrValue* ManagerStatics()
+    {
+        auto thread = rage::scrThread::GetThread(CAB_MANAGER);
+        auto program = thread ? rage::scrProgram::GetProgram(*thread->Context()->ProgramHash()) : nullptr;
+        if (!program || program->m_StaticCount <= STC_CABS + CABS_PROPERTY_TYPE)
+            return nullptr;
+
+        return thread->Stack();
+    }
+
+    bool LayoutMatches(const rage::scrValue* statics)
+    {
+        for (int offset : {0, CABS_HEADINGS, CABS_COORDS, CABS_TYPES, CABS_OBJECTS})
+        {
+            if (statics[STC_CABS + offset].Int != MANAGER_SLOTS)
+                return false;
+        }
+
+        return true;
+    }
+
+    void WritePositions(rage::scrValue* statics)
+    {
+        auto cabs = &statics[STC_CABS];
+        for (const auto& cabinet : g_Cabinets)
+        {
+            auto coords = &cabs[CABS_COORDS + 1 + (cabinet.Slot * 3)];
+            coords[0].Float = cabinet.Origin.x;
+            coords[1].Float = cabinet.Origin.y;
+            coords[2].Float = cabinet.Origin.z;
+            cabs[CABS_HEADINGS + 1 + cabinet.Slot].Float = cabinet.Site.Heading;
+        }
+    }
+
+    bool IsNearCabinet(const Vector3& at)
+    {
+        return std::any_of(g_Cabinets.begin(), g_Cabinets.end(), [&at](const Running& cabinet) {
+            const auto& position = cabinet.Site.Position;
+            return MISC::GET_DISTANCE_BETWEEN_COORDS(position.x, position.y, position.z, at.x, at.y, at.z, TRUE) < MADE_RADIUS;
+        });
+    }
+
+    // Remembers the objects the manager has made, so they can be removed once it stops. It doesn't remove
+    // all of them itself: the racing cabinets' bikes, for one, are left behind.
+    void TrackObjects()
+    {
+        static int objects[MAX_OBJECTS];
+        const int count = worldGetAllObjects(objects, MAX_OBJECTS);
+        for (int i = 0; i < count; i++)
+        {
+            const Object object = objects[i];
+            if (!ENTITY::DOES_ENTITY_EXIST(object) || !IsNearCabinet(ENTITY::GET_ENTITY_COORDS(object, FALSE)))
+                continue;
+
+            const uint32_t model = ENTITY::GET_ENTITY_MODEL(object);
+            if (std::any_of(g_Made.begin(), g_Made.end(), [&](const MadeObject& made) { return made.Handle == object && made.Model == model; }))
+                continue;
+
+            ScrHandle owner = 0;
+            const char* script = ENTITY::GET_ENTITY_SCRIPT(object, &owner);
+            if (!script || _stricmp(script, CAB_MANAGER_NAME) != 0)
+                continue;
+
+            g_Made.push_back({object, model});
+            LOGF("The manager made object %d, model 0x%08X.", object, model);
+        }
+    }
+
+    void RemoveLeftObjects()
+    {
+        int removed = 0;
+        int stuck = 0;
+        for (const auto& made : g_Made)
+        {
+            Object object = made.Handle;
+            if (!ENTITY::DOES_ENTITY_EXIST(object) || ENTITY::GET_ENTITY_MODEL(object) != made.Model || !IsNearCabinet(ENTITY::GET_ENTITY_COORDS(object, FALSE)))
+                continue;
+
+            ENTITY::SET_ENTITY_AS_MISSION_ENTITY(object, TRUE, TRUE);
+            OBJECT::DELETE_OBJECT(&object);
+
+            const bool gone = !ENTITY::DOES_ENTITY_EXIST(made.Handle);
+            LOGF("The manager left object %d, model 0x%08X, behind: %s.", made.Handle, made.Model, gone ? "removed" : "could not remove it");
+            gone ? removed++ : stuck++;
+        }
+
+        LOGF("The manager made %d object(s): %d left behind and removed, %d that could not be removed.", static_cast<int>(g_Made.size()), removed, stuck);
+    }
+
+    // Undoes everything starting the manager changed, once it has gone or if it never ran.
+    void CleanUp()
+    {
+        EndCabinetUpkeep();
+        if (g_Manager.ThreadId)
+            RemoveLeftObjects();
+
+        RestoreLookup();
+        g_Cabinets.clear();
+        g_Made.clear();
+        g_Manager = {};
+    }
+
+    // Takes the cabinets whose models load, and gives each its slots.
+    void PrepareCabinets(const std::vector<CabinetSite>& sites)
+    {
+        std::vector<Running> loaded;
+        std::vector<const CabinetGame*> games;
+        for (const auto& site : sites)
+        {
+            if (!LoadCabinetModel(site.Game->Model))
+            {
+                LOGF("[%s]: the %s cabinet model did not load, leaving it out.", site.Name.c_str(), site.Game->Name);
+                continue;
+            }
+
+            Running cabinet;
+            cabinet.Site = site;
+            cabinet.Origin = CabinetOrigin(GetCabinetShape(site.Game->Model), site.Position, site.Heading);
+            STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED(site.Game->Model);
+            loaded.push_back(cabinet);
+            games.push_back(site.Game);
+        }
+
+        const auto slots = LayOutSlots(games, MANAGER_SLOTS);
+        for (size_t i = 0; i < loaded.size(); i++)
+        {
+            if (slots[i] < 0)
+            {
+                LOGF("[%s]: the manager has no slot left for it, leaving it out.", loaded[i].Site.Name.c_str());
+                continue;
+            }
+
+            loaded[i].Slot = slots[i];
+            g_Cabinets.push_back(loaded[i]);
+        }
+    }
+
+    // The cabinet that has this slot, or nullptr.
+    const Running* CabinetAtSlot(int slot)
+    {
+        for (const auto& cabinet : g_Cabinets)
+        {
+            if (slot >= cabinet.Slot && slot < cabinet.Slot + cabinet.Site.Game->Slots)
+                return &cabinet;
+        }
+
+        return nullptr;
+    }
+
+    bool IsGameRunning(const Running& cabinet)
+    {
+        return SCRIPT::GET_NUMBER_OF_THREADS_RUNNING_THE_SCRIPT_WITH_THIS_HASH(cabinet.Site.Game->Script) > 0;
+    }
+
+    void LogGames()
+    {
+        for (auto& cabinet : g_Cabinets)
+        {
+            const bool running = IsGameRunning(cabinet);
+            if (running == cabinet.GameRunning)
+                continue;
+
+            LOGF("[%s]: the %s game script %s.", cabinet.Site.Name.c_str(), cabinet.Site.Game->Name, running ? "started" : "ended");
+            cabinet.GameRunning = running;
+        }
+    }
+
+    void UpdateCabinetObjects(const rage::scrValue* cabs)
+    {
+        for (auto& cabinet : g_Cabinets)
+        {
+            const Object object = cabs[CABS_OBJECTS + 1 + cabinet.Slot].Int;
+            if (object == cabinet.Cabinet)
+                continue;
+
+            cabinet.Cabinet = object;
+            const auto& site = cabinet.Site;
+            if (!ENTITY::DOES_ENTITY_EXIST(object))
+            {
+                LOGF("[%s]: cabinet object is now %d.", site.Name.c_str(), object);
+                continue;
+            }
+
+            if (site.InteriorId)
+                INTERIOR::FORCE_ROOM_FOR_ENTITY(object, site.InteriorId, site.Room);
+
+            const auto coords = ENTITY::GET_ENTITY_COORDS(object, FALSE);
+            LOGF("[%s]: %s cabinet created (slot %d) at %.3f, %.3f, %.3f, heading %.1f, interior %d.", site.Name.c_str(), site.Game->Name, cabinet.Slot, coords.x, coords.y, coords.z,
+                ENTITY::GET_ENTITY_HEADING(object), site.InteriorId);
+            g_Manager.NextTrackTime = 0;
+        }
+    }
+
+    void LogNearSlot()
+    {
+        const int slot = static_cast<int>(GameGlobals::NearCabinetSlot());
+        if (slot == g_Manager.NearSlot)
+            return;
+
+        g_Manager.NearSlot = slot;
+        if (const auto* cabinet = CabinetAtSlot(slot))
+            LOGF("The manager has the player at slot %d: [%s] (%s).", slot, cabinet->Site.Name.c_str(), cabinet->Site.Game->Name);
+        else
+            LOGF("The manager's player slot is now %d.", slot);
+    }
+}
+
+namespace CabinetManager
+{
+    bool Start(const std::vector<CabinetSite>& sites)
+    {
+        if (!g_Available || g_Manager.ThreadId)
+            return false;
+
+        if (SCRIPT::GET_NUMBER_OF_THREADS_RUNNING_THE_SCRIPT_WITH_THIS_HASH(CAB_MANAGER) > 0)
+        {
+            LOG("A cabinet manager is already running, not starting another.");
+            return false;
+        }
+
+        PrepareCabinets(sites);
+        if (g_Cabinets.empty())
+        {
+            LOG("None of the cabinets could be prepared.");
+            return false;
+        }
+
+        const int requested = MISC::GET_GAME_TIMER();
+        while (!SCRIPT::HAS_SCRIPT_WITH_NAME_HASH_LOADED(CAB_MANAGER))
+        {
+            if (MISC::GET_GAME_TIMER() - requested >= LOAD_TIMEOUT_MS)
+            {
+                LOG("The cabinet manager did not load.");
+                CleanUp();
+                return false;
+            }
+
+            SCRIPT::REQUEST_SCRIPT_WITH_NAME_HASH(CAB_MANAGER);
+            WAIT(0);
+        }
+
+        if (!PatchLookup())
+        {
+            LOG("Could not find the manager's position lookup. Cabinets outside the arcades are turned off.");
+            g_Available = false;
+            SCRIPT::SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED(CAB_MANAGER);
+            CleanUp();
+            return false;
+        }
+
+        GameGlobals::CurrentProperty() = -1; // outside any property
+
+        // The games come from the settings below, so make sure the manager isn't asked to re-read them.
+        if (GameGlobals::CabManagerFlags() & GameGlobals::ACM_REFRESH)
+            LOG("Clearing a cabinet refresh request left over from before.");
+        GameGlobals::CabManagerFlags() &= ~(GameGlobals::ACM_QUIT | GameGlobals::ACM_REFRESH);
+
+        int64_t args[ARG_COUNT]{};
+        args[ARG_INSTANCE] = 128;
+        args[ARG_VARIANTS] = MANAGER_SLOTS;
+        args[ARG_TYPES] = MANAGER_SLOTS;
+        for (int i = 0; i < MANAGER_SLOTS; i++)
+            args[ARG_TYPES + 1 + i] = -1; // empty
+        for (const auto& cabinet : g_Cabinets)
+            args[ARG_TYPES + 1 + cabinet.Slot] = cabinet.Site.Game->Type;
+        args[ARG_PROPERTY_TYPE] = 0; // arcade
+
+        g_Manager = {};
+        g_Manager.ThreadId = BUILTIN::START_NEW_SCRIPT_WITH_NAME_HASH_AND_ARGS(CAB_MANAGER, reinterpret_cast<Any*>(&args[0]), ARG_COUNT, CAB_MANAGER_STACK_SIZE);
+        SCRIPT::SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED(CAB_MANAGER);
+
+        if (!g_Manager.ThreadId)
+        {
+            LOG("Could not start the cabinet manager.");
+            CleanUp();
+            return false;
+        }
+
+        auto statics = ManagerStatics();
+        if (!statics || !LayoutMatches(statics))
+        {
+            g_Available = false;
+            Stop("its variables are not where expected, cabinets outside the arcades are turned off");
+            return false;
+        }
+
+        WritePositions(statics);
+        LOGF("Cabinet manager started, thread %d, with %d cabinet(s).", g_Manager.ThreadId, static_cast<int>(g_Cabinets.size()));
+        for (const auto& cabinet : g_Cabinets)
+        {
+            LOGF("Slot %d: [%s], %s%s.", cabinet.Slot, cabinet.Site.Name.c_str(), cabinet.Site.Game->Name,
+                cabinet.Site.Game->Slots > 1 ? ", and the next slot kept empty for it" : "");
+        }
+
+        return true;
+    }
+
+    bool Update()
+    {
+        if (!g_Manager.ThreadId)
+            return false;
+
+        if (!SCRIPT::IS_THREAD_ACTIVE(g_Manager.ThreadId))
+        {
+            LOGF("The cabinet manager ended on its own, last state %d.", g_Manager.State);
+            CleanUp();
+            return false;
+        }
+
+        GameGlobals::CurrentProperty() = -1;
+
+        auto statics = ManagerStatics();
+        if (!statics)
+            return true;
+
+        WritePositions(statics);
+        const auto* cabs = &statics[STC_CABS];
+
+        const int state = cabs[CABS_STATE].Int;
+        if (state != g_Manager.State)
+        {
+            LOGF("Cabinet manager state %d.", state);
+            g_Manager.State = state;
+        }
+
+        UpdateCabinetObjects(cabs);
+        LogNearSlot();
+        LogGames();
+        UpdateCabinetUpkeep();
+
+        if (MISC::GET_GAME_TIMER() >= g_Manager.NextTrackTime)
+        {
+            g_Manager.NextTrackTime = MISC::GET_GAME_TIMER() + TRACK_INTERVAL_MS;
+            TrackObjects();
+        }
+
+        return true;
+    }
+
+    void Stop(const char* reason)
+    {
+        if (!g_Manager.ThreadId)
+            return;
+
+        LOGF("Stopping the cabinet manager: %s.", reason);
+        TrackObjects(); // while they are still marked as the manager's
+
+        // The same request to quit that the arcade uses.
+        GameGlobals::CabManagerFlags() |= GameGlobals::ACM_QUIT;
+
+        const int requested = MISC::GET_GAME_TIMER();
+        while (SCRIPT::IS_THREAD_ACTIVE(g_Manager.ThreadId) && MISC::GET_GAME_TIMER() - requested < STOP_TIMEOUT_MS)
+            WAIT(0);
+
+        if (SCRIPT::IS_THREAD_ACTIVE(g_Manager.ThreadId))
+        {
+            LOG("The cabinet manager did not quit, terminating it.");
+            SCRIPT::TERMINATE_THREAD(g_Manager.ThreadId);
+        }
+        else
+        {
+            LOGF("The cabinet manager quit after %d ms.", MISC::GET_GAME_TIMER() - requested);
+        }
+
+        GameGlobals::CabManagerFlags() &= ~GameGlobals::ACM_QUIT;
+        CleanUp();
+    }
+
+    bool IsRunning()
+    {
+        return g_Manager.ThreadId != 0;
+    }
+
+    bool IsPlaying()
+    {
+        return IsRunning() && (IsPlayerHiddenByCabinet() || std::any_of(g_Cabinets.begin(), g_Cabinets.end(), IsGameRunning));
+    }
+
+    bool IsAvailable()
+    {
+        return g_Available;
+    }
+}

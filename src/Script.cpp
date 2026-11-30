@@ -1,11 +1,14 @@
 #include "Script.hpp"
+#include "CabinetUpkeep.hpp"
 #include "Constants.hpp"
 #include "Events.hpp"
+#include "GameGlobals.hpp"
 #include "Hooks.hpp"
 #include "Keyboard.hpp"
 #include "Memory.hpp"
 #include "ScriptData.hpp"
 #include "ScriptFunction.hpp"
+#include "StreetCabinets.hpp"
 #include "rage/scrProgram.hpp"
 #include "rage/scrThread.hpp"
 #include "rage/scrValue.hpp"
@@ -241,7 +244,7 @@ void LaunchScript()
         WAIT(0);
     }
 
-    *getGlobalPtr(g_ScriptData.Glb.Gpbd.Index + (1 + (0 * g_ScriptData.Glb.Gpbd.Size)) + g_ScriptData.Glb.Gpbd.SimpleInteriorData + g_ScriptData.Glb.Gpbd.CurSimpleInterior) = 128 + g_Arcade.Location;
+    GameGlobals::CurrentProperty() = 128 + g_Arcade.Location;
     *getGlobalPtr(g_ScriptData.Glb.GpbdFm.Index + (1 + (0 * g_ScriptData.Glb.GpbdFm.Size)) + g_ScriptData.Glb.GpbdFm.PropertyData + g_ScriptData.Glb.GpbdFm.ArcData + 0) = g_Arcade.Location + 1; // required for arcade_seating tv
     for (int i = 0; i < 41; i++)
         *getGlobalPtr(g_ScriptData.Glb.GpbdFm.Index + (1 + (0 * g_ScriptData.Glb.GpbdFm.Size)) + g_ScriptData.Glb.GpbdFm.PropertyData + g_ScriptData.Glb.GpbdFm.ArcCabSaveSlots + 1 + i) = static_cast<int64_t>(g_ArcadeSaveSlots[i]); // can be overriden by the management menu later
@@ -309,54 +312,6 @@ void UpdateArcade()
     g_Arcade.MaintainBartender(&stack[g_ScriptData.Stc.AmMpArcade.HostBd.Index + g_ScriptData.Stc.AmMpArcade.HostBd.BarData], &stack[g_ScriptData.Stc.AmMpArcade.ArcData.Index + g_ScriptData.Stc.AmMpArcade.ArcData.BarData], false);
 }
 
-void UpdatePlayerVisibility()
-{
-    if (g_Arcade.State != Arcade::eState::READY)
-        return;
-
-    // workaround for SET_ENTITY_LOCALLY_INVISIBLE, which doesn't work in SP
-
-    BOOL visible = TRUE;
-
-    if (*getGlobalPtr(g_ScriptData.Glb.AcmData) & (1 << 1))
-    {
-        visible = FALSE;
-    }
-    else
-    {
-        if (auto thread = rage::scrThread::GetThread("am_mp_arcade_claw_crane"_J))
-        {
-            if (auto stack = thread->Stack())
-                visible = !CAM::DOES_CAM_EXIST(stack[g_ScriptData.Stc.ArcClawCrane.ClawCraneData + g_ScriptData.Stc.ArcClawCrane.ClawCraneCamera].Int);
-        }
-    }
-
-    ENTITY::SET_ENTITY_VISIBLE(PLAYER::PLAYER_PED_ID(), visible, FALSE);
-}
-
-// While Madam Nazar talks, her script layers a mouth animation (prop_mouth_loop) over her body
-// animation, which wrecks her arms and mouth in single player. Play the body animation on its own
-// instead; her mouth stays still. The script's outro then takes over as usual.
-void FixNazarTalking()
-{
-    const auto coords = ENTITY::GET_ENTITY_COORDS(PLAYER::PLAYER_PED_ID(), TRUE);
-    const Object nazar = OBJECT::GET_CLOSEST_OBJECT_OF_TYPE(coords.x, coords.y, coords.z, 100.0f, "ch_prop_arcade_fortune_01a"_J, FALSE, FALSE, FALSE);
-    if (!ENTITY::DOES_ENTITY_EXIST(nazar))
-        return;
-
-    for (auto dict : {"ANIM_HEIST@ARCADE@FORTUNE@MALE@", "ANIM_HEIST@ARCADE@FORTUNE@FEMALE@"})
-    {
-        if (!ENTITY::IS_ENTITY_PLAYING_ANIM(nazar, dict, "prop_mouth_loop", 3))
-            continue;
-
-        TASK::STOP_ANIM_PLAYBACK(nazar, 1, TRUE);
-        TASK::STOP_ANIM_PLAYBACK(nazar, 0, TRUE);
-        ENTITY::STOP_ENTITY_ANIM(nazar, "prop_body_loop", dict, -8.0f);
-        ENTITY::PLAY_ENTITY_ANIM(nazar, "prop_body_loop", dict, 8.0f, TRUE, FALSE, FALSE, 0.0f, 0);
-        return;
-    }
-}
-
 void UpdateExit()
 {
     if (g_Arcade.State != Arcade::eState::READY)
@@ -406,11 +361,12 @@ void Cleanup(bool force)
             WAIT(0);
     }
 
-    *getGlobalPtr(g_ScriptData.Glb.Gpbd.Index + (1 + (0 * g_ScriptData.Glb.Gpbd.Size)) + g_ScriptData.Glb.Gpbd.SimpleInteriorData + g_ScriptData.Glb.Gpbd.CurSimpleInterior) = -1;
+    GameGlobals::CurrentProperty() = -1;
     *getGlobalPtr(g_ScriptData.Glb.GpbdFm.Index + (1 + (0 * g_ScriptData.Glb.GpbdFm.Size)) + g_ScriptData.Glb.GpbdFm.PropertyData + g_ScriptData.Glb.GpbdFm.ArcData + 0) = 0;
 
     g_Arcade.Cleanup(); // this will make other scripts started by am_mp_arcade terminate as well
     g_Arcade.Thread->Kill();
+    EndCabinetUpkeep();
 
     if (!force)
     {
@@ -441,6 +397,7 @@ void Run()
 {
     SpoofGlobals();
     ProcessScriptEvents();
+    UpdateStreetCabinets(g_Arcade.State == Arcade::eState::IDLE);
 
     switch (g_Arcade.State)
     {
@@ -460,8 +417,7 @@ void Run()
         break;
     case Arcade::eState::READY:
         UpdateArcade();
-        FixNazarTalking();
-        UpdatePlayerVisibility();
+        UpdateCabinetUpkeep();
         UpdateExit();
         UpdateBoundsCheck();
         break;
