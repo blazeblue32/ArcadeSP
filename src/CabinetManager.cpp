@@ -494,7 +494,9 @@ namespace CabinetManager
         GameGlobals::CabManagerFlags() &= ~(GameGlobals::ACM_QUIT | GameGlobals::ACM_REFRESH);
 
         int64_t args[ARG_COUNT]{};
-        args[ARG_INSTANCE] = 128;
+        // The instance number the arcades' manager runs under. The games' own are worked out from it, so use the
+        // same one out here.
+        args[ARG_INSTANCE] = 0;
         args[ARG_VARIANTS] = MANAGER_SLOTS;
         args[ARG_TYPES] = MANAGER_SLOTS;
         for (int i = 0; i < MANAGER_SLOTS; i++)
