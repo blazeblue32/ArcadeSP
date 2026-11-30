@@ -1,7 +1,7 @@
 #include "CabinetGames.hpp"
 
 // Two-player machines take two slots: the arcades leave the slot after each of theirs empty. (Race and
-// Chase Street isn't in the arcades' layout, but is the same kind of machine as the other two.)
+// Chase Street isn't in the arcades' layout, but is the same kind of machine as the other two racing ones.)
 const std::array<CabinetGame, 17> g_CabinetGames = {{
     {"Space Monkey 3", 0, "ch_prop_arcade_space_01a"_J, "ggsm_arcade"_J, 1, 5, eArcadeSaveSlot::GG_SPACE_MONKEY},
     {"Badlands Revenge II", 1, "ch_prop_arcade_gun_01a"_J, "gunslinger_arcade"_J, 2, 17, eArcadeSaveSlot::BADLANDS_REVENGE},

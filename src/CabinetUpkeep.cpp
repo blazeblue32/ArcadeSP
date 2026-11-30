@@ -1,13 +1,19 @@
 #include "CabinetUpkeep.hpp"
 #include "GameGlobals.hpp"
 #include "ScriptData.hpp"
+#include "rage/scrProgram.hpp"
 #include "rage/scrThread.hpp"
 #include "rage/scrValue.hpp"
 #include <natives.h>
 
 namespace
 {
+    // Static variables of road_arcade, which runs the racing games. Build 3889.
+    constexpr int RACING_STATE = 951;
+    constexpr int RACING_VARIANT = 893;
+
     bool g_PlayerHidden = false;
+    int g_RacingState = -1;
 
     // The claw crane doesn't ask for the player to be hidden, but needs it while its camera is in use.
     bool IsClawCameraActive()
@@ -32,6 +38,23 @@ namespace
             LOGF("Player %s.", hide ? "hidden" : "shown again");
             g_PlayerHidden = hide;
         }
+    }
+
+    // The racing game's progress, logged to show where it stops if it leaves the player stuck.
+    void LogRacingGame()
+    {
+        auto thread = rage::scrThread::GetThread("road_arcade"_J);
+        auto program = thread ? rage::scrProgram::GetProgram(*thread->Context()->ProgramHash()) : nullptr;
+        auto stack = program && program->m_StaticCount > RACING_STATE ? thread->Stack() : nullptr;
+        const int state = stack ? stack[RACING_STATE].Int : -1;
+        if (state == g_RacingState)
+            return;
+
+        g_RacingState = state;
+        if (stack)
+            LOGF("Racing game: state %d, variant %d.", state, stack[RACING_VARIANT].Int);
+        else
+            LOG("Racing game: ended.");
     }
 
     // While Madam Nazar talks, her script layers a mouth animation (prop_mouth_loop) over her body
@@ -62,6 +85,7 @@ void UpdateCabinetUpkeep()
 {
     UpdatePlayerHiding();
     FixNazarTalking();
+    LogRacingGame();
 }
 
 void EndCabinetUpkeep()

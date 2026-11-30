@@ -176,11 +176,15 @@ namespace
         auto cabs = &statics[STC_CABS];
         for (const auto& cabinet : g_Cabinets)
         {
-            auto coords = &cabs[CABS_COORDS + 1 + (cabinet.Slot * 3)];
-            coords[0].Float = cabinet.Origin.x;
-            coords[1].Float = cabinet.Origin.y;
-            coords[2].Float = cabinet.Origin.z;
-            cabs[CABS_HEADINGS + 1 + cabinet.Slot].Float = cabinet.Site.Heading;
+            // A two-player machine's second slot has the same position, as in the arcades.
+            for (int slot = cabinet.Slot; slot < cabinet.Slot + cabinet.Site.Game->Slots; slot++)
+            {
+                auto coords = &cabs[CABS_COORDS + 1 + (slot * 3)];
+                coords[0].Float = cabinet.Origin.x;
+                coords[1].Float = cabinet.Origin.y;
+                coords[2].Float = cabinet.Origin.z;
+                cabs[CABS_HEADINGS + 1 + slot].Float = cabinet.Site.Heading;
+            }
         }
     }
 
@@ -344,7 +348,7 @@ namespace
             games.push_back(site.Game);
         }
 
-        const auto slots = LayOutSlots(games, MANAGER_SLOTS);
+        const auto slots = LayOutSlots(games);
         for (size_t i = 0; i < loaded.size(); i++)
         {
             if (slots[i] < 0)
@@ -523,7 +527,7 @@ namespace CabinetManager
         for (const auto& cabinet : g_Cabinets)
         {
             LOGF("Slot %d: [%s], %s, listed as %d%s.", cabinet.Slot, cabinet.Site.Name.c_str(), cabinet.Site.Game->Name, static_cast<int>(g_SlotList.Ours[cabinet.Slot]),
-                cabinet.Site.Game->Slots > 1 ? ", and the next slot kept empty for it" : "");
+                cabinet.Site.Game->Slots > 1 ? ", with the next slot as its second" : "");
         }
 
         return true;
