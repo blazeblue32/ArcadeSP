@@ -234,6 +234,18 @@ void FadeOut()
     g_Arcade.State = Arcade::eState::LAUNCH_SCRIPT;
 }
 
+// Waits while an arcade loads, still reading the script events: some machines send a message only once, as they
+// start, and an event lasts a single frame.
+void WaitReadingEvents(int milliseconds)
+{
+    const int start = MISC::GET_GAME_TIMER();
+    do
+    {
+        WAIT(0);
+        ProcessScriptEvents();
+    } while (MISC::GET_GAME_TIMER() - start < milliseconds);
+}
+
 void LaunchScript()
 {
     if (g_Arcade.State != Arcade::eState::LAUNCH_SCRIPT)
@@ -242,7 +254,7 @@ void LaunchScript()
     while (!SCRIPT::HAS_SCRIPT_WITH_NAME_HASH_LOADED("am_mp_arcade"_J))
     {
         SCRIPT::REQUEST_SCRIPT_WITH_NAME_HASH("am_mp_arcade"_J);
-        WAIT(0);
+        WaitReadingEvents(0);
     }
 
     GameGlobals::CurrentProperty() = 128 + g_Arcade.Location;
@@ -264,7 +276,7 @@ void LaunchScript()
     stack[g_ScriptData.Stc.AmMpArcade.ArcData.Index + 4].Int = 1;                          // arcade state loaded (offset for this isn't likely to change)
 
     while (!g_Arcade.LaunchACM(&stack[g_ScriptData.Stc.AmMpArcade.AcmLaunchData], std::make_index_sequence<87>{})) // function takes a copy of the struct, so we have to pass all the fields
-        WAIT(0);
+        WaitReadingEvents(0);
 
     LOG("Script launched, fading in.");
     g_Arcade.State = Arcade::eState::FADE_IN;
@@ -281,7 +293,7 @@ void FadeIn()
     PLAYER::SET_PLAYER_CONTROL(PLAYER::PLAYER_ID(), TRUE, 0);
     ENTITY::FREEZE_ENTITY_POSITION(PLAYER::PLAYER_PED_ID(), FALSE);
 
-    WAIT(2000);
+    WaitReadingEvents(2000);
 
     CAM::DO_SCREEN_FADE_IN(1000);
 

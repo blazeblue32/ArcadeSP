@@ -2,6 +2,7 @@
 #include "CabinetConfig.hpp"
 #include "CabinetManager.hpp"
 #include "CabinetPlacement.hpp"
+#include "Events.hpp"
 #include "HighScores.hpp"
 #include "Keyboard.hpp"
 #include "OldMachines.hpp"
@@ -345,6 +346,7 @@ namespace
         RemoveBlips();
         g_Config = LoadCabinetConfig();
         HighScores::AddMissing(); // a score table deleted from the file is reset
+        ResendStrengthScore();    // the other games ask again, but Axe of Fury's machine doesn't
         ForgetVisit();
         g_WaitForPlayerToLeave = false;
         g_NextSearchTime = 0;

@@ -89,6 +89,12 @@ void SendStrengthScore(bool showNow)
     SCRIPT::_SEND_TU_SCRIPT_EVENT_NEW(1, reinterpret_cast<Any*>(&dataToSend), 5, -1, 745995059);
 }
 
+void ResendStrengthScore()
+{
+    LOGF("Sending Axe of Fury its high score again: %d.", HighScores::Table(AXE_OF_FURY_TABLE)[0].Score);
+    SendStrengthScore(true);
+}
+
 // The machine asking for its score as it starts.
 void HandleTSE_1470595759()
 {
