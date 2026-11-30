@@ -52,6 +52,13 @@ namespace
         0x2E, 0x06, 0x00                                                             // return
     };
 
+    // The manager plays the lines of the fortune teller, the claw crane, the love meter and the strength test
+    // only for a player down at the height of the arcade rooms: this is its "z <= -48.0" test.
+    constexpr const char* VOICE_PATTERN = "2A 56 ? ? 38 09 29 00 00 40 C2 19 1F 56 ? ?";
+    constexpr int VOICE_HEIGHT = 7; // where the height is within that
+    constexpr float ARCADE_ROOM_HEIGHT = -48.0f;
+    constexpr float ANY_HEIGHT = 10000.0f;
+
     constexpr int LOAD_TIMEOUT_MS = 10000;
     constexpr int STOP_TIMEOUT_MS = 3000;
     constexpr int TRACK_INTERVAL_MS = 1000;
@@ -147,6 +154,55 @@ namespace
 
         std::memcpy(code, g_Patch.Original, sizeof(LOOKUP_REPLACEMENT));
         LOG("Restored the manager's position lookup.");
+    }
+
+    struct
+    {
+        bool Applied = false;
+        uint32_t Address = 0;
+    } g_VoicePatch;
+
+    // Raises the height in the manager's voice test, so that it passes anywhere. Without it the machines
+    // still work, only silently.
+    void PatchVoiceHeight()
+    {
+        auto program = rage::scrProgram::GetProgram(CAB_MANAGER);
+        const auto test = program ? program->ScanPattern(VOICE_PATTERN) : std::nullopt;
+        const uint32_t address = test.value_or(0) + VOICE_HEIGHT;
+
+        // Instructions must not cross one of the program's 16 KB code blocks.
+        float height = 0.0f;
+        if (test.has_value() && (address & 0x3FFF) + sizeof(height) <= 0x4000 && address + sizeof(height) <= program->m_CodeSize)
+            std::memcpy(&height, program->GetCode(address), sizeof(height));
+
+        if (height != ARCADE_ROOM_HEIGHT)
+        {
+            LOG("Could not find the manager's voice test. Some machines will be silent outside the arcades.");
+            return;
+        }
+
+        std::memcpy(program->GetCode(address), &ANY_HEIGHT, sizeof(ANY_HEIGHT));
+        g_VoicePatch = {true, address};
+        LOGF("Changed the manager's voice test at 0x%X to pass at any height.", test.value());
+    }
+
+    void RestoreVoiceHeight()
+    {
+        if (!g_VoicePatch.Applied)
+            return;
+
+        g_VoicePatch.Applied = false;
+
+        auto program = rage::scrProgram::GetProgram(CAB_MANAGER);
+        auto code = program ? program->GetCode(g_VoicePatch.Address) : nullptr;
+        if (!code || std::memcmp(code, &ANY_HEIGHT, sizeof(ANY_HEIGHT)) != 0)
+        {
+            LOG("The manager was unloaded, so its voice test needs no restoring.");
+            return;
+        }
+
+        std::memcpy(code, &ARCADE_ROOM_HEIGHT, sizeof(ARCADE_ROOM_HEIGHT));
+        LOG("Restored the manager's voice test.");
     }
 
     // Returns the manager's variables, or nullptr if they can't be reached.
@@ -319,6 +375,7 @@ namespace
             RemoveLeftObjects();
 
         RestoreSlotList();
+        RestoreVoiceHeight();
         RestoreLookup();
         g_Cabinets.clear();
         g_Made.clear();
@@ -379,14 +436,14 @@ namespace
         return SCRIPT::GET_NUMBER_OF_THREADS_RUNNING_THE_SCRIPT_WITH_THIS_HASH(cabinet.Site.Game->Script) > 0;
     }
 
-    // Whether the player is at a cabinet or playing one.
+    // Whether the player is at a cabinet or playing one. This goes by the manager, not by which game scripts
+    // are running: the fortune teller's runs all the time she is there.
     bool IsCabinetInUse()
     {
         if (g_Manager.State < STATE_IDLE) // not set up yet
             return false;
 
-        return g_Manager.State > STATE_IDLE || CabinetAtSlot(static_cast<int>(GameGlobals::NearCabinetSlot())) ||
-            std::any_of(g_Cabinets.begin(), g_Cabinets.end(), IsGameRunning);
+        return g_Manager.State > STATE_IDLE || CabinetAtSlot(static_cast<int>(GameGlobals::NearCabinetSlot()));
     }
 
     void LogGames()
@@ -485,6 +542,7 @@ namespace CabinetManager
             return false;
         }
 
+        PatchVoiceHeight();
         GameGlobals::CurrentProperty() = -1; // outside any property
         SetSlotList();
 
@@ -626,7 +684,7 @@ namespace CabinetManager
 
     bool IsPlaying()
     {
-        return IsRunning() && (IsPlayerHiddenByCabinet() || std::any_of(g_Cabinets.begin(), g_Cabinets.end(), IsGameRunning));
+        return IsRunning() && (g_Manager.State > STATE_IDLE || IsPlayerHiddenByCabinet());
     }
 
     bool IsAvailable()
