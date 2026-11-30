@@ -57,6 +57,8 @@ namespace
     constexpr int TRACK_INTERVAL_MS = 1000;
     constexpr float MADE_RADIUS = 10.0f; // everything the manager makes is this close to a cabinet
     constexpr int MAX_OBJECTS = 8192;
+    constexpr int ARCADE_PROPERTY = 128; // the first arcade's number
+    constexpr int STATE_IDLE = 2;        // the manager's states above this are someone using a cabinet
 
     // A cabinet the manager has been started with.
     struct Running
@@ -269,10 +271,46 @@ namespace
         LOG("Restored the games' slot list.");
     }
 
+    struct
+    {
+        bool Set = false;
+        UINT64 ValueBefore = 0;
+    } g_InArcade;
+
+    // The games check that the player is inside a property with an arcade: some quit at once if not, and the
+    // racing ones may be what leaves the player stuck. So say so while a cabinet is being used, and only
+    // then, so that the cabinets are placed as they would be anywhere else.
+    void SetInArcade(bool inArcade)
+    {
+        if (inArcade)
+        {
+            if (!g_InArcade.Set)
+            {
+                g_InArcade.Set = true;
+                g_InArcade.ValueBefore = GameGlobals::InteriorGameValue();
+                LOGF("A cabinet is in use: telling the games the player is in an arcade. The interior value was %d.", static_cast<int>(g_InArcade.ValueBefore));
+            }
+
+            GameGlobals::CurrentProperty() = ARCADE_PROPERTY;
+            GameGlobals::InteriorGameValue() = -1;
+            return;
+        }
+
+        GameGlobals::CurrentProperty() = -1; // outside any property
+        if (!g_InArcade.Set)
+            return;
+
+        g_InArcade.Set = false;
+        GameGlobals::InteriorGameValue() = g_InArcade.ValueBefore;
+        LOG("No cabinet in use: the player is outside any property again.");
+    }
+
     // Undoes everything starting the manager changed, once it has gone or if it never ran.
     void CleanUp()
     {
         EndCabinetUpkeep();
+        if (g_InArcade.Set)
+            SetInArcade(false);
         if (g_Manager.ThreadId)
             RemoveLeftObjects();
 
@@ -335,6 +373,16 @@ namespace
     bool IsGameRunning(const Running& cabinet)
     {
         return SCRIPT::GET_NUMBER_OF_THREADS_RUNNING_THE_SCRIPT_WITH_THIS_HASH(cabinet.Site.Game->Script) > 0;
+    }
+
+    // Whether the player is at a cabinet or playing one.
+    bool IsCabinetInUse()
+    {
+        if (g_Manager.State < STATE_IDLE) // not set up yet
+            return false;
+
+        return g_Manager.State > STATE_IDLE || CabinetAtSlot(static_cast<int>(GameGlobals::NearCabinetSlot())) ||
+            std::any_of(g_Cabinets.begin(), g_Cabinets.end(), IsGameRunning);
     }
 
     void LogGames()
@@ -493,7 +541,7 @@ namespace CabinetManager
             return false;
         }
 
-        GameGlobals::CurrentProperty() = -1;
+        SetInArcade(IsCabinetInUse());
         GameGlobals::WriteSlotList(g_SlotList.Ours);
 
         auto statics = ManagerStatics();

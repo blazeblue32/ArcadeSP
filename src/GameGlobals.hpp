@@ -17,6 +17,10 @@ namespace GameGlobals
     UINT64& CurrentProperty(); // the property the player is in, -1 if none
     UINT64& NearCabinetSlot(); // the slot the cabinet manager has the player at, -1 if none. Build 3889.
 
+    // The cabinet games quit unless this is -1, as it is for them in the arcades. What else it stands for
+    // isn't known. Build 3889.
+    UINT64& InteriorGameValue();
+
     // The player's arcade's list of which machine is in each of the manager's slots.
     UINT64& CabinetSaveSlot(int slot);
     void WriteSlotList(std::span<const eArcadeSaveSlot, MANAGER_SLOTS> list);
