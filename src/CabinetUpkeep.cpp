@@ -11,9 +11,23 @@ namespace
     // Static variables of road_arcade, which runs the racing games. Build 3889.
     constexpr int RACING_STATE = 951;
     constexpr int RACING_VARIANT = 893;
+    constexpr int RACING_REPEAT_MS = 10000; // log again this often while nothing changes
+    constexpr int RACING_MAX_CHANGES = 200; // per game, in case it moves about all the time
 
     bool g_PlayerHidden = false;
-    int g_RacingState = -1;
+
+    // What was last logged about the racing game.
+    struct
+    {
+        bool Running = false;
+        uint32_t Position = 0; // where in its script it is waiting
+        int ThreadState = 0;
+        int State = 0;
+        int Variant = 0;
+        int Changes = 0;
+        int ChangedAt = 0;
+        int RepeatAt = 0;
+    } g_Racing;
 
     // The claw crane doesn't ask for the player to be hidden, but needs it while its camera is in use.
     bool IsClawCameraActive()
@@ -40,21 +54,46 @@ namespace
         }
     }
 
-    // The racing game's progress, logged to show where it stops if it leaves the player stuck.
+    // Where the racing game has got to, logged to show where it stops if it leaves the player stuck: where in
+    // its script it is waiting and its own progress, on each change and now and then while there is none.
     void LogRacingGame()
     {
         auto thread = rage::scrThread::GetThread("road_arcade"_J);
         auto program = thread ? rage::scrProgram::GetProgram(*thread->Context()->ProgramHash()) : nullptr;
         auto stack = program && program->m_StaticCount > RACING_STATE ? thread->Stack() : nullptr;
-        const int state = stack ? stack[RACING_STATE].Int : -1;
-        if (state == g_RacingState)
+        if (!stack)
+        {
+            if (g_Racing.Running)
+                LOG("Racing game: ended.");
+            g_Racing = {};
             return;
+        }
 
-        g_RacingState = state;
-        if (stack)
-            LOGF("Racing game: state %d, variant %d.", state, stack[RACING_VARIANT].Int);
-        else
-            LOG("Racing game: ended.");
+        const uint32_t position = *thread->Context()->ProgramCounter();
+        const int threadState = static_cast<int>(*thread->Context()->State());
+        const int state = stack[RACING_STATE].Int;
+        const int variant = stack[RACING_VARIANT].Int;
+        const int now = MISC::GET_GAME_TIMER();
+
+        const bool changed = !g_Racing.Running || position != g_Racing.Position || threadState != g_Racing.ThreadState || state != g_Racing.State || variant != g_Racing.Variant;
+        if (changed)
+        {
+            g_Racing.Running = true;
+            g_Racing.Position = position;
+            g_Racing.ThreadState = threadState;
+            g_Racing.State = state;
+            g_Racing.Variant = variant;
+            g_Racing.ChangedAt = now;
+            if (++g_Racing.Changes > RACING_MAX_CHANGES)
+                return;
+        }
+        else if (now < g_Racing.RepeatAt)
+        {
+            return;
+        }
+
+        g_Racing.RepeatAt = now + RACING_REPEAT_MS;
+        LOGF("Racing game: at %u in its script, thread state %d, state %d, variant %d, unchanged for %d s.", position, threadState, state, variant, (now - g_Racing.ChangedAt) / 1000);
     }
 
     // While Madam Nazar talks, her script layers a mouth animation (prop_mouth_loop) over her body
