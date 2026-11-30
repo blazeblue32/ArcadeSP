@@ -86,6 +86,7 @@ struct ScriptData
             int AcmLaunchData = 0;
             int HiScoreData = 0;
             int BarPlayerData = 0;
+            int StrengthScore = 0; // Axe of Fury's high score; 0 if it wasn't found
         } AmMpArcade;
     } Stc;
 

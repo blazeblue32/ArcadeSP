@@ -10,8 +10,9 @@ namespace
 
     // The mod's own starting tables, in the order of the games' numbers for them. Each top score is a little
     // under the game's own, with a gentle curve below it. Some initials are those developers put in the
-    // starting tables of real arcade games, among ordinary players' and a few jokes.
-    constexpr std::array<Game, 13> GAMES = {{
+    // starting tables of real arcade games, among ordinary players' and a few jokes. Axe of Fury, last, shows
+    // only one score.
+    constexpr std::array<Game, 14> GAMES = {{
         {"Street Crimes", // 0, developers from NARC
          {"BLS:1 49", "DJQ:0 45", "TJE:1 42", "WIZ:2 39", "FBI:0 37",
           "GWS:1 35", "NJB:3 32", "YLM:3 31", "GLC:0 29", "KEB:0 28"}},
@@ -51,6 +52,8 @@ namespace
         {"Camhedz", // 12, developers from Robotron 2084
          {"DRV 98450", "CJM 90300", "ZUD 84100", "BKH 78200", "SUX 73700",
           "DJQ 69650", "TLH 64950", "JRS 62050", "MVH 59250", "LED 55600"}},
+        {"Axe of Fury", // 13, AXE_OF_FURY_TABLE
+         {"AXE 984"}},
     }};
 }
 
@@ -60,7 +63,10 @@ std::map<int, ScoreTable> DefaultScoreTables()
     for (int board = 0; board < static_cast<int>(GAMES.size()); board++)
     {
         for (int i = 0; i < SCORE_PLACES; i++)
-            ParseScoreText(GAMES[board].Places[i], tables[board][i]);
+        {
+            if (GAMES[board].Places[i]) // places not listed stay blank
+                ParseScoreText(GAMES[board].Places[i], tables[board][i]);
+        }
     }
 
     return tables;

@@ -42,6 +42,7 @@ namespace
 ; High scores: each game has one table, shared by all its cabinets, in a section named [High scores N] with
 ; one place to a line. Delete a section to reset that game: it is added back with the mod's starting scores.
 ; The number after a Street Crimes name, as in JAX:1, picks the colour the name is shown in (0 to 3).
+; Axe of Fury, table 13, shows only one score: the letters beside it are not shown.
 
 [Settings]
 MapIcons  = true

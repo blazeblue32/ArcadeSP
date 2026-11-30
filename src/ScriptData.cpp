@@ -112,6 +112,19 @@ bool ScriptData::Init()
     ReadScript(program1, "4F ? ? 40 ? 4F ? ? 4F ? ? 46 ? ? 72 72 72 5D", {{9, true}}, &Stc.AmMpArcade.ArcData.Index, 2);
     ReadScript(program1, "4F ? ? 40 ? 4F ? ? 4F ? ? 46 ? ? 72 72 72 5D", {{12, true}}, &Stc.AmMpArcade.ArcData.BarData, 2);
 
+    // Where the arcade sets Axe of Fury's starting score, at random from 100 to 650. Only that score depends on it,
+    // so the rest of the mod carries on without it.
+    if (const auto at = program1->ScanPattern("25 64 43 8B 02 2C ? ? ? 4F ? ? 42 ?"))
+    {
+        const auto code = program1->GetCode(*at + 10);
+        Stc.AmMpArcade.StrengthScore = (code[0] | (code[1] << 8)) + *program1->GetCode(*at + 13);
+        LOGF("Axe of Fury's high score is the arcade's static %d.", Stc.AmMpArcade.StrengthScore);
+    }
+    else
+    {
+        LOG("Axe of Fury's high score was not found in the arcade script.");
+    }
+
     ReadScript(program3, "4F ? ? 41 ? 2C 05 ? ? 2A", {{1, true}}, &Stc.ArcClawCrane.ClawCraneData, 2);
     ReadScript(program3, "4F ? ? 41 ? 2C 05 ? ? 2A", {{4, true}}, &Stc.ArcClawCrane.ClawCraneCamera, 1);
 
