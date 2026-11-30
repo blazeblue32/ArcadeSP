@@ -31,6 +31,7 @@ struct CabinetEntry
     float Heading = 0.0f;
     std::vector<uint32_t> Replaces; // models of the old machine; empty if there is none
     Vector3 ReplacesAt{};
+    bool Fixed = false; // the old machine is part of the scenery, so don't wait to find it
     uint32_t Room = 0; // interior room, only for cabinets that replace nothing
 };
 

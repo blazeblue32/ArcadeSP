@@ -2,8 +2,10 @@
 
 #include "CabinetConfig.hpp"
 
-// Saving a spot for a new cabinet: a disc marks the floor in front of the player until they accept
-// (left mouse, or A on a controller) or cancel (right mouse, or B).
+// Saving a spot for a new cabinet: a disc marks the floor, starting in front of the player, who holds
+// still while moving it (WASD, or the left stick) and turning it (Q and E, or LB and RB), until they
+// accept (left mouse, or A on a controller) or cancel (right mouse, or B). A line from the disc shows
+// where the cabinet's front will face.
 
 // The footprint of a cabinet model relative to its origin.
 struct CabinetShape

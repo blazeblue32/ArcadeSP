@@ -131,6 +131,7 @@ namespace
     int g_CandidateSince = 0;
     Vector3 g_Anchor{};            // the cabinet the running group was gathered around
     std::set<int> g_LateArrivals;  // cabinets that have already caused a restart on this visit
+    std::set<std::pair<int, bool>> g_NotFoundLogged; // missing old machines already logged on this visit
     bool g_WaitForPlayerToLeave = false; // after a failure, don't retry until the player has left
     bool g_Disabled = false;             // this game build isn't the one the offsets are for
     int g_NextSearchTime = 0;
@@ -208,9 +209,17 @@ namespace
         g_Blips.clear();
     }
 
+    // Logs, once per visit for each outcome, what happens to a cabinet whose old machine isn't found.
+    void LogNotFound(int index, Interior interior, bool shown)
+    {
+        if (g_NotFoundLogged.insert({index, shown}).second)
+            LOGF("[%s]: old machine not found as an object, the game reports interior %d there: %s.", g_Config.Cabinets[index].Name.c_str(), interior,
+                shown ? "showing the cabinet" : "not showing the cabinet until it is found");
+    }
+
     // Whether a listed cabinet can be shown now. Indoors, one that replaces a machine needs that machine
-    // to be loaded, which shows the interior is. Outdoors it can always be shown: some old machines are
-    // fixed scenery that can't be found as objects.
+    // to be loaded, which shows the interior is. Outdoors, or if the entry says the old machine is part of
+    // the scenery, it can be shown without: such machines can't be found as objects.
     bool TryFind(int index, Found& found)
     {
         const auto& entry = g_Config.Cabinets[index];
@@ -237,11 +246,12 @@ namespace
                 return true;
             }
 
-            if (INTERIOR::GET_INTERIOR_AT_COORDS(at.x, at.y, at.z + 0.5f))
-                return false;
+            const Interior interior = INTERIOR::GET_INTERIOR_AT_COORDS(at.x, at.y, at.z + 0.5f);
+            const bool shown = entry.Fixed || !interior;
+            LogNotFound(index, interior, shown);
 
             found.OldCoords = at;
-            return true;
+            return shown;
         }
 
         if (entry.Room)
@@ -656,6 +666,7 @@ namespace
     {
         g_Candidate.clear();
         g_LateArrivals.clear();
+        g_NotFoundLogged.clear();
     }
 
     // The manager can't gain cabinets while running, so start again if another old machine turns up,

@@ -39,6 +39,8 @@ namespace
 ;   Heading  = degrees    the direction you face when you stand in front of the cabinet
 ;   Replaces = model at x, y, z    optional: an old machine to hide. Several possible models can be
 ;              separated with |. Indoors, the cabinet only appears once that machine has loaded.
+;   Fixed    = true       optional, with Replaces: the old machine is part of the scenery, so the cabinet
+;                         doesn't wait for it to load
 ;
 ; To add a cabinet, stand where you want it and press the spot key. That adds an empty spot to the end
 ; of this file. Type a game after its "Game =", save, then press the reload key.
@@ -81,6 +83,7 @@ Game     = Race and Chase Street
 Position = -1667.290, -1051.393, 12.158
 Heading  = 50
 Replaces = prop_arcade_02 at -1667.477, -1051.118, 12.158
+Fixed    = true
 
 [Del Perro Pier 3]
 Game     = The Wizard's Ruin
@@ -172,6 +175,17 @@ Replaces = prop_arcade_01 at -1073.395, -242.510, 43.958
             return false;
 
         coords = {x, y, z};
+        return true;
+    }
+
+    bool ParseBool(const std::string& text, bool& value)
+    {
+        const auto word = Simplify(text);
+        const bool yes = word == "true" || word == "yes" || word == "1";
+        if (!yes && word != "false" && word != "no" && word != "0")
+            return false;
+
+        value = yes;
         return true;
     }
 
@@ -298,14 +312,11 @@ Replaces = prop_arcade_01 at -1073.395, -242.510, 43.958
         for (const auto& line : section.Lines)
         {
             const auto key = Simplify(line.Key);
-            const auto value = Simplify(line.Value);
             bool ok = false;
 
             if (key == "mapicons")
             {
-                ok = value == "true" || value == "false" || value == "yes" || value == "no" || value == "1" || value == "0";
-                if (ok)
-                    config.MapIcons = value == "true" || value == "yes" || value == "1";
+                ok = ParseBool(line.Value, config.MapIcons);
             }
             else if (key == "placekey")
             {
@@ -369,6 +380,10 @@ Replaces = prop_arcade_01 at -1073.395, -242.510, 43.958
             else if (key == "replaces")
             {
                 valid = ParseReplaces(line.Value, entry);
+            }
+            else if (key == "fixed")
+            {
+                valid = ParseBool(line.Value, entry.Fixed);
             }
             else if (key == "room")
             {
