@@ -5,6 +5,14 @@
 
 // The cabinets out in the world, as listed in ArcadeSP-cabinets.ini in the game folder.
 
+struct KeyCombo
+{
+    DWORD Key = 0;
+    bool Ctrl = false;
+    bool Shift = false;
+    bool Alt = false;
+};
+
 struct CabinetEntry
 {
     std::string Name;
@@ -20,6 +28,8 @@ struct CabinetEntry
 struct CabinetConfig
 {
     bool MapIcons = true;
+    KeyCombo PlaceKey;
+    KeyCombo ReloadKey;
     std::map<const CabinetGame*, int> Colours; // map icon colours chosen in the file
     std::vector<CabinetEntry> Cabinets;
     int Spots = 0;   // entries with no game yet
@@ -34,3 +44,7 @@ struct CabinetConfig
 
 // Reads the config file, writing the default one first if there is none.
 CabinetConfig LoadCabinetConfig();
+
+// Adds an empty spot to the end of the config file, leaving the rest of the file alone. Sets name to the
+// new section's. False if it can't be written.
+bool AppendSpot(const CabinetEntry& entry, std::string& name);

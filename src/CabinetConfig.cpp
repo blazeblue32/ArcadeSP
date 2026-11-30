@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <charconv>
 #include <format>
+#include <set>
 #include <sstream>
 
 namespace
@@ -200,6 +201,59 @@ Hide     = prop_arcade_01 at -1073.395, -242.510, 43.958
         return !entry.Hide.empty();
     }
 
+    bool ParseKey(const std::string& text, KeyCombo& combo)
+    {
+        KeyCombo result;
+        for (const auto& part : Split(text, '+'))
+        {
+            const auto name = Simplify(part);
+            DWORD key = 0;
+            int number = 0;
+
+            if (name == "ctrl" || name == "control")
+                result.Ctrl = true;
+            else if (name == "shift")
+                result.Shift = true;
+            else if (name == "alt")
+                result.Alt = true;
+            else if (name.size() == 1 && name[0] >= 'a' && name[0] <= 'z')
+                key = 'A' + (name[0] - 'a');
+            else if (name.size() == 1 && name[0] >= '0' && name[0] <= '9')
+                key = name[0];
+            else if (name.size() > 1 && name[0] == 'f' && std::from_chars(name.data() + 1, name.data() + name.size(), number).ptr == name.data() + name.size() && number >= 1 && number <= 24)
+                key = VK_F1 + number - 1;
+            else if (name.size() == 7 && name.starts_with("numpad") && name[6] >= '0' && name[6] <= '9')
+                key = VK_NUMPAD0 + (name[6] - '0');
+            else if (name == "insert")
+                key = VK_INSERT;
+            else if (name == "delete")
+                key = VK_DELETE;
+            else if (name == "home")
+                key = VK_HOME;
+            else if (name == "end")
+                key = VK_END;
+            else if (name == "pageup")
+                key = VK_PRIOR;
+            else if (name == "pagedown")
+                key = VK_NEXT;
+            else
+                return false;
+
+            if (key)
+            {
+                if (result.Key)
+                    return false;
+                result.Key = key;
+            }
+        }
+
+        if (!result.Key)
+            return false;
+
+        combo = result;
+        return true;
+    }
+
     struct Line
     {
         int Number;
@@ -251,10 +305,22 @@ Hide     = prop_arcade_01 at -1073.395, -242.510, 43.958
         for (const auto& line : section.Lines)
         {
             const auto key = Simplify(line.Key);
-            if (key == "placekey" || key == "reloadkey")
-                continue; // for features this build doesn't have yet
+            bool ok = false;
 
-            if (key != "mapicons" || !ParseBool(line.Value, config.MapIcons))
+            if (key == "mapicons")
+            {
+                ok = ParseBool(line.Value, config.MapIcons);
+            }
+            else if (key == "placekey")
+            {
+                ok = ParseKey(line.Value, config.PlaceKey);
+            }
+            else if (key == "reloadkey")
+            {
+                ok = ParseKey(line.Value, config.ReloadKey);
+            }
+
+            if (!ok)
                 LOGF("Line %d: setting '%s = %s' is not understood, keeping the default.", line.Number, line.Key.c_str(), line.Value.c_str());
         }
     }
@@ -358,6 +424,9 @@ Hide     = prop_arcade_01 at -1073.395, -242.510, 43.958
     CabinetConfig Parse(std::istream& stream)
     {
         CabinetConfig config;
+        config.PlaceKey = {VK_F8, false, false, false};
+        config.ReloadKey = {VK_F10, false, false, false};
+
         for (const auto& section : ReadSections(stream))
         {
             const auto name = Simplify(section.Name);
@@ -401,4 +470,41 @@ CabinetConfig LoadCabinetConfig()
 
     LOGF("Loaded %d cabinet(s), %d empty spot(s), %d left out.", static_cast<int>(config.Cabinets.size()), config.Spots, config.Skipped);
     return config;
+}
+
+bool AppendSpot(const CabinetEntry& entry, std::string& name)
+{
+    // Names already in the file, including entries that were left out.
+    std::set<std::string> names;
+    {
+        std::ifstream file(CONFIG_FILE);
+        for (std::string text; std::getline(file, text);)
+        {
+            text = Trim(text.substr(0, text.find(';')));
+            if (!text.empty() && text.front() == '[' && text.back() == ']')
+                names.insert(Simplify(text));
+        }
+    }
+
+    int number = 1;
+    while (names.contains(Simplify(std::format("Spot {}", number))))
+        number++;
+    name = std::format("Spot {}", number);
+
+    auto text = std::format("\n[{}]\n; Type a game after \"Game =\", save, then press the reload key.\nGame     =\nPosition = {:.3f}, {:.3f}, {:.3f}\nHeading  = {:.1f}\n",
+        name, entry.Position.x, entry.Position.y, entry.Position.z, entry.Heading);
+    if (entry.Room)
+        text += std::format("Room     = 0x{:08X}\n", entry.Room);
+
+    std::ofstream file(CONFIG_FILE, std::ios::app);
+    file << text;
+    file.flush();
+    if (!file)
+    {
+        LOGF("Could not add [%s] to %s.", name.c_str(), CONFIG_FILE);
+        return false;
+    }
+
+    LOGF("Added [%s] to %s at %.3f, %.3f, %.3f, heading %.1f, room 0x%08X.", name.c_str(), CONFIG_FILE, entry.Position.x, entry.Position.y, entry.Position.z, entry.Heading, entry.Room);
+    return true;
 }

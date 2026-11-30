@@ -78,6 +78,7 @@
     <ClInclude Include="src\StreetCabinets.hpp" />
     <ClInclude Include="src\Footprint.hpp" />
     <ClInclude Include="src\OldMachines.hpp" />
+    <ClInclude Include="src\CabinetPlacement.hpp" />
     <ClInclude Include="src\Common.hpp" />
     <ClInclude Include="src\Constants.hpp" />
     <ClInclude Include="src\Events.hpp" />
@@ -105,6 +106,7 @@
     <ClCompile Include="src\GameGlobals.cpp" />
     <ClCompile Include="src\StreetCabinets.cpp" />
     <ClCompile Include="src\OldMachines.cpp" />
+    <ClCompile Include="src\CabinetPlacement.cpp" />
     <ClCompile Include="src\Common.cpp">
       <PrecompiledHeader>Create</PrecompiledHeader>
     </ClCompile>

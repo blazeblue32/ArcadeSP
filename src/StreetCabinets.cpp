@@ -1,10 +1,13 @@
 #include "StreetCabinets.hpp"
 #include "CabinetConfig.hpp"
 #include "CabinetManager.hpp"
+#include "CabinetPlacement.hpp"
+#include "Keyboard.hpp"
 #include "OldMachines.hpp"
 #include <natives.h>
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <set>
 
 namespace
@@ -36,6 +39,8 @@ namespace
     std::vector<Blip> g_Blips;
     size_t g_ShownCount = 0;
     int g_NextHideCheck = 0;
+    bool g_PlaceKeyDown = false;
+    bool g_ReloadKeyDown = false;
     std::vector<int> g_Candidate;  // the group about to be started
     int g_CandidateSince = 0;
     Vector3 g_Anchor{};            // the cabinet the running group was gathered around
@@ -87,6 +92,17 @@ namespace
             HUD::ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME(entry.Game->Name);
             HUD::END_TEXT_COMMAND_SET_BLIP_NAME(blip);
         }
+    }
+
+    void RemoveBlips()
+    {
+        for (auto& blip : g_Blips)
+        {
+            if (HUD::DOES_BLIP_EXIST(blip))
+                HUD::REMOVE_BLIP(&blip);
+        }
+
+        g_Blips.clear();
     }
 
     // Logs, once per visit for each outcome, what happens to a cabinet whose old machine isn't found.
@@ -312,6 +328,77 @@ namespace
             g_WaitForPlayerToLeave = true;
         }
     }
+
+    // Reads the config file again and starts over.
+    void Reload()
+    {
+        if (CabinetManager::IsPlaying())
+        {
+            LOG("Not reloading during a game.");
+            Notify("ArcadeSP: finish your game before reloading.");
+            return;
+        }
+
+        StopRunning("reloading the config");
+
+        RemoveBlips();
+        g_Config = LoadCabinetConfig();
+        ForgetVisit();
+        g_WaitForPlayerToLeave = false;
+        g_NextSearchTime = 0;
+
+        auto message = std::format("ArcadeSP: {} cabinets loaded.", g_Config.Cabinets.size());
+        if (g_Config.Spots)
+            message += std::format(" {} empty spots.", g_Config.Spots);
+        if (g_Config.Skipped)
+            message += std::format(" {} left out, see ArcadeSP.log.", g_Config.Skipped);
+        Notify(message.c_str());
+    }
+
+    // True once each time the key is pressed with exactly its modifiers held.
+    bool KeyPressed(const KeyCombo& combo, bool& wasDown)
+    {
+        const bool down = IsKeyDown(combo.Key) && IsKeyDown(VK_CONTROL) == combo.Ctrl && IsKeyDown(VK_SHIFT) == combo.Shift && IsKeyDown(VK_MENU) == combo.Alt;
+        const bool pressed = down && !wasDown;
+        wasDown = down;
+        return pressed;
+    }
+
+    void UpdateKeys()
+    {
+        const bool place = KeyPressed(g_Config.PlaceKey, g_PlaceKeyDown);
+        const bool reload = KeyPressed(g_Config.ReloadKey, g_ReloadKeyDown);
+        if (HUD::IS_PAUSE_MENU_ACTIVE())
+            return;
+
+        if (reload)
+        {
+            LOG("Reload key pressed.");
+            CancelPlacement();
+            Reload();
+        }
+        else if (place && !IsPlacing())
+        {
+            LOG("Spot key pressed.");
+            if (CabinetManager::IsPlaying())
+                Notify("ArcadeSP: finish your game before saving a spot.");
+            else
+                StartPlacement();
+        }
+    }
+
+    void UpdatePlacing()
+    {
+        CabinetEntry placed;
+        if (UpdatePlacement(placed) != ePlacement::ACCEPTED)
+            return;
+
+        std::string name;
+        if (AppendSpot(placed, name))
+            Notify(std::format("ArcadeSP: saved [{}] to ArcadeSP-cabinets.ini.", name).c_str());
+        else
+            Notify("ArcadeSP: could not save the spot, see ArcadeSP.log.");
+    }
 }
 
 void UpdateStreetCabinets(bool arcadeIdle)
@@ -330,14 +417,20 @@ void UpdateStreetCabinets(bool arcadeIdle)
     // The arcades run the manager themselves, so ours has to be gone first.
     if (!arcadeIdle)
     {
+        CancelPlacement();
         StopRunning("an arcade is being used");
         ForgetVisit();
         return;
     }
 
+    UpdateKeys();
+    UpdatePlacing();
+
+    // No cabinets appear while a spot is being chosen, so that the floor stays as it is.
     if (!CabinetManager::IsRunning())
     {
-        SearchForGroup();
+        if (!IsPlacing())
+            SearchForGroup();
     }
     else if (DistanceFromRunning() > STOP_DISTANCE)
     {
@@ -352,6 +445,7 @@ void UpdateStreetCabinets(bool arcadeIdle)
     else
     {
         HideOldMachines();
-        CheckLateArrivals();
+        if (!IsPlacing())
+            CheckLateArrivals();
     }
 }
